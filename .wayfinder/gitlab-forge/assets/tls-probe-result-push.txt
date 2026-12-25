@@ -1,0 +1,22 @@
+tls-probe --push 2026-12-26 | glab 1.141.0 (891223a45) | git version 2.54.0 (Apple Git-157)
+GitLab 19.7.0
+
+[6] Push thật bằng tổ hợp git -c của change push
+  http-goc                                     rc=0 
+                                                 -> (không có request tới proxy)
+                                                 người đẩy theo sự kiện: t20-tls-bot
+  https-goc                                    rc=0 
+                                                 -> GET /sandbox/team/t20-tls.git/info/refs?service=git-receive-pack; POST /sandbox/team/t20-tls.git/git-receive-pack
+                                                 người đẩy theo sự kiện: t20-tls-bot
+  https-duong-dan-con                          rc=0 
+                                                 -> GET /gitlab/sandbox/team/t20-tls.git/info/refs?service=git-receive-pack; POST /gitlab/sandbox/team/t20-tls.git/git-receive-pack
+                                                 người đẩy theo sự kiện: t20-tls-bot
+  https-goc-tu-remote-ssh                      rc=0 
+                                                 -> GET /sandbox/team/t20-tls.git/info/refs?service=git-receive-pack; POST /sandbox/team/t20-tls.git/git-receive-pack
+                                                 người đẩy theo sự kiện: t20-tls-bot
+  https-con-tu-remote-ssh                      rc=0 
+                                                 -> GET /gitlab/sandbox/team/t20-tls.git/info/refs?service=git-receive-pack; POST /gitlab/sandbox/team/t20-tls.git/git-receive-pack
+                                                 người đẩy theo sự kiện: t20-tls-bot
+  .git/config có token: False; có sslCAInfo: False; có helper: False
+
+Dọn: đã thu hồi token tạm.

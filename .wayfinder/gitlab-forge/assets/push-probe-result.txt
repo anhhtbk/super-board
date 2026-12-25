@@ -1,0 +1,70 @@
+push-probe run=030922 mode=push
+glab=glab 1.141.0 (891223a45) | git version 2.54.0 (Apple Git-157)
+
+[1] Loại token x scope (role Developer, helper đọc file)
+  sa-api                       OK  rc=0 author=t15-push-bot
+  sa-wr                        OK  rc=0 author=t15-push-bot
+  sa-api_wr                    OK  rc=0 author=t15-push-bot
+  sa-read                      LỖI rc=128
+      | remote: You are not allowed to upload code.
+      | fatal: unable to access 'http://localhost:8929/sandbox/team/t15-push.git/': The requested URL returned error: 403
+  pat-api                      OK  rc=0 author=t04-regular-bot
+  pat-wr                       OK  rc=0 author=t04-regular-bot
+  prj-api                      OK  rc=0 author=project_12_bot_f3578bab6126968c7b0fc5b4309e9082
+  prj-wr                       OK  rc=0 author=project_12_bot_8a34ac6745cabd9997e3b72530352288
+  username-tuy-y               OK  rc=0 author=t15-push-bot
+
+[2] API bằng từng scope: GET /user, POST issue
+  api      user=200 issue=201
+  wr       user=403 issue=403
+  api+wr   user=200 issue=201
+  read     user=200 issue=403
+
+[3] Cơ chế xác thực
+  glab-helper-env-token        OK  rc=0 author=t15-push-bot
+  glab-helper-khong-env        OK  rc=0 author=root
+  khong-helper                 LỖI rc=128
+      | fatal: could not read Username for 'http://localhost:8929': terminal prompts disabled
+  token-trong-url              OK  rc=0 author=t15-push-bot
+  token-sai                    LỖI rc=128
+      | remote: HTTP Basic: Access denied. If a password was provided for Git authentication, the password was incorrect or you're required to use a token instead of a password. If a token was provided, it wa
+      | fatal: Authentication failed for 'http://localhost:8929/sandbox/team/t15-push.git/'
+  vao-main-developer           LỖI rc=1
+      | remote: GitLab: You are not allowed to push code to protected branches on this project.
+      | To http://localhost:8929/sandbox/team/t15-push.git
+      |  ! [remote rejected] HEAD -> main (pre-receive hook declined)
+      | error: failed to push some refs to 'http://localhost:8929/sandbox/team/t15-push.git'
+
+[4] Cấu hình trong phạm vi repo, lệnh push y hệt lane
+  repo-local                   OK  rc=0 author=t15-push-bot
+  worktree add rc=0
+  worktree                     OK  rc=0 author=t15-push-bot
+  token có trong .git/config: False
+
+[5] SSH cổng 2224
+  bot tự thêm SSH key: 201
+  ssh-key-cua-bot              OK  rc=0 author=t15-push-bot
+  ssh-insteadOf-http           OK  rc=0 author=t15-push-bot
+  remote get-url sshr -> http://localhost:8929/sandbox/team/t15-push.git
+  git config remote.sshr.url -> ssh://git@localhost:2224/sandbox/team/t15-push.git
+
+[6] glab với token từ file, login của dev vẫn là root
+  GITLAB_TOKEN từ file -> t15-push-bot
+  không GITLAB_TOKEN   -> root
+
+[7] glab auth login --setup-git-credential-helper ghi vào đâu
+  rc=0 ✓ Default host set to 127.0.0.1:8929
+  git config toàn cục (bản tạm) sau lệnh:
+      | [credential "http://127.0.0.1:8929"]
+      | 	helper = 
+      | 	helper = !/opt/homebrew/bin/glab auth git-credential
+
+[8] Hai token cùng sống của một service account
+  gia hạn A: 200; A cũ=401 A mới=200 B=200
+  gia hạn lại bằng A cũ: 401; A mới=401 B=200
+
+[9] Dấu vết trên máy dev
+  git config toàn cục không đổi: True
+  keychain localhost:8929 trước/sau: absent/absent
+
+Dọn: thu hồi 12/12 token và key, xóa repo tạm.

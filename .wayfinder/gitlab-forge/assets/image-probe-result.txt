@@ -1,0 +1,60 @@
+project 13 sandbox/team/t18-images private enforce_auth_checks_on_uploads = True
+upload: {"id": 5, "alt": "up", "url": "/uploads/649b45ddf8675b7f33dd05487eda6a36/up.png", "full_path": "/-/project/13/uploads/649b45ddf8675b7f33dd05487eda6a36/up.png", "markdown": "![up](/uploads/649b45ddf8675b7f33dd05487eda6a36/up.png)"}
+--- rendered HTML
+<table data-sourcepos="1:1-3:242" dir="auto">
+<thead>
+<tr data-sourcepos="1:1-1:18">
+<th data-sourcepos="1:2-1:9">Before</th>
+<th data-sourcepos="1:11-1:17">After</th>
+</tr>
+</thead>
+<tbody>
+<tr data-sourcepos="3:1-3:242">
+<td data-sourcepos="3:2-3:166"><a class="no-attachment-icon" href="http://localhost:8929/sandbox/team/t18-images/-/raw/830065d8dc139219557b68bbcf55ab51418e4d24/docs/ui-refine/3d0f32/before-desktop-light.png" target="_blank" rel="noopener noreferrer"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" width="320" decoding="async" class="lazy" data-src="http://localhost:8929/sandbox/team/t18-images/-/raw/830065d8dc139219557b68bbcf55ab51418e4d24/docs/ui-refine/3d0f32/before-desktop-light.png"></a></td>
+<td data-sourcepos="3:168-3:241"><a class="no-attachment-icon gfm" href="http://localhost:8929/-/project/13/uploads/649b45ddf8675b7f33dd05487eda6a36/up.png" target="_blank" rel="noopener noreferrer" data-canonical-src="/uploads/649b45ddf8675b7f33dd05487eda6a36/up.png" data-link="true"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" width="320" decoding="async" class="lazy gfm" data-src="http://localhost:8929/-/project/13/uploads/649b45ddf8675b7f33dd05487eda6a36/up.png" data-canonical-src="/uploads/649b45ddf8675b7f33dd05487eda6a36/up.png"></a></td>
+</tr>
+</tbody>
+</table>
+<p data-sourcepos="5:1-5:152" dir="auto">md-raw <a class="no-attachment-icon" href="http://localhost:8929/sandbox/team/t18-images/-/raw/830065d8dc139219557b68bbcf55ab51418e4d24/docs/ui-refine/3d0f32/before-desktop-light.png" target="_blank" rel="noopener noreferrer"><img data-sourcepos="5:8-5:152" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" alt="a" decoding="async" class="lazy" data-src="http://localhost:8929/sandbox/team/t18-images/-/raw/830065d8dc139219557b68bbcf55ab51418e4d24/docs/ui-refine/3d0f32/before-desktop-light.png"></a></p>
+<p data-sourcepos="7:1-7:169" dir="auto">md-raw-width <a class="no-attachment-icon" href="http://localhost:8929/sandbox/team/t18-images/-/raw/830065d8dc139219557b68bbcf55ab51418e4d24/docs/ui-refine/3d0f32/before-desktop-light.png" target="_blank" rel="noopener noreferrer"><img data-sourcepos="7:14-7:169" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" alt="a" width="320" decoding="async" class="lazy" data-src="http://localhost:8929/sandbox/team/t18-images/-/raw/830065d8dc139219557b68bbcf55ab51418e4d24/docs/ui-refine/3d0f32/before-desktop-light.png"></a></p>
+<p data-sourcepos="9:1-9:65" dir="auto">md-upload <a class="no-attachment-icon gfm" href="http://localhost:8929/-/project/13/uploads/649b45ddf8675b7f33dd05487eda6a36/up.png" target="_blank" rel="noopener noreferrer" data-canonical-src="/uploads/649b45ddf8675b7f33dd05487eda6a36/up.png" data-link="true"><img data-sourcepos="9:11-9:65" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" alt="up" decoding="async" class="lazy gfm" data-src="http://localhost:8929/-/project/13/uploads/649b45ddf8675b7f33dd05487eda6a36/up.png" data-canonical-src="/uploads/649b45ddf8675b7f33dd05487eda6a36/up.png"></a></p>
+<p data-sourcepos="11:1-11:65" dir="auto">md-relative <a class="no-attachment-icon gfm" href="http://localhost:8929/sandbox/team/t18-images/-/blob/main/docs/ui-refine/3d0f32/before-desktop-light.png" target="_blank" rel="noopener noreferrer" data-canonical-src="/docs/ui-refine/3d0f32/before-desktop-light.png"><img data-sourcepos="11:13-11:65" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" alt="a" decoding="async" class="lazy gfm" data-src="/sandbox/team/t18-images/-/blob/main/docs/ui-refine/3d0f32/before-desktop-light.png" data-canonical-src="/docs/ui-refine/3d0f32/before-desktop-light.png"></a></p>
+login t18-guest 302 http://localhost:8929/
+login t18-planner 302 http://localhost:8929/
+login t18-reporter 302 http://localhost:8929/
+login t18-outsider 302 http://localhost:8929/
+--- MR open
+raw /-/raw/                guest              404 text/html; charset=utf-8   disp=-                              loc=- png=False
+raw /-/raw/                planner            200 image/png                  disp=inline                         loc=- png=True
+raw /-/raw/                reporter           200 image/png                  disp=inline                         loc=- png=True
+raw /-/raw/                outsider           404 text/html; charset=utf-8   disp=-                              loc=- png=False
+raw /-/raw/                anonymous          302 text/html; charset=utf-8   disp=-                              loc=http://localhost:8929/users/sign_in png=False
+raw /raw/ (GitHub shape)   guest              404 text/html; charset=utf-8   disp=-                              loc=- png=False
+raw /raw/ (GitHub shape)   planner            200 image/png                  disp=inline                         loc=- png=True
+raw /raw/ (GitHub shape)   reporter           200 image/png                  disp=inline                         loc=- png=True
+raw /raw/ (GitHub shape)   outsider           404 text/html; charset=utf-8   disp=-                              loc=- png=False
+raw /raw/ (GitHub shape)   anonymous          302 text/html; charset=utf-8   disp=-                              loc=http://localhost:8929/users/sign_in png=False
+upload                     guest              200 image/png                  disp=inline; filename="up.png"; fil loc=- png=True
+upload                     planner            200 image/png                  disp=inline; filename="up.png"; fil loc=- png=True
+upload                     reporter           200 image/png                  disp=inline; filename="up.png"; fil loc=- png=True
+upload                     outsider           404 text/html; charset=utf-8   disp=-                              loc=- png=False
+upload                     anonymous          302 text/html; charset=utf-8   disp=-                              loc=http://localhost:8929/users/sign_in png=False
+merge: merged | branch: {'message': '404 Branch Not Found'}
+--- after squash merge, source branch deleted
+raw /-/raw/                guest              404 text/html; charset=utf-8   disp=-                              loc=- png=False
+raw /-/raw/                planner            200 image/png                  disp=inline                         loc=- png=True
+raw /-/raw/                reporter           200 image/png                  disp=inline                         loc=- png=True
+raw /-/raw/                outsider           404 text/html; charset=utf-8   disp=-                              loc=- png=False
+raw /-/raw/                anonymous          302 text/html; charset=utf-8   disp=-                              loc=http://localhost:8929/users/sign_in png=False
+raw /raw/ (GitHub shape)   guest              404 text/html; charset=utf-8   disp=-                              loc=- png=False
+raw /raw/ (GitHub shape)   planner            200 image/png                  disp=inline                         loc=- png=True
+raw /raw/ (GitHub shape)   reporter           200 image/png                  disp=inline                         loc=- png=True
+raw /raw/ (GitHub shape)   outsider           404 text/html; charset=utf-8   disp=-                              loc=- png=False
+raw /raw/ (GitHub shape)   anonymous          302 text/html; charset=utf-8   disp=-                              loc=http://localhost:8929/users/sign_in png=False
+upload                     guest              200 image/png                  disp=inline; filename="up.png"; fil loc=- png=True
+upload                     planner            200 image/png                  disp=inline; filename="up.png"; fil loc=- png=True
+upload                     reporter           200 image/png                  disp=inline; filename="up.png"; fil loc=- png=True
+upload                     outsider           404 text/html; charset=utf-8   disp=-                              loc=- png=False
+upload                     anonymous          302 text/html; charset=utf-8   disp=-                              loc=http://localhost:8929/users/sign_in png=False
+users deleted: 4
+MR http://localhost:8929/sandbox/team/t18-images/-/merge_requests/3

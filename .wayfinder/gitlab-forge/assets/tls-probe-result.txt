@@ -1,0 +1,114 @@
+tls-probe 2026-12-26 | glab 1.141.0 (891223a45) | git version 2.54.0 (Apple Git-157)
+GitLab 19.7.0
+
+[1] glab và CA nội bộ, ở gốc của host (GITLAB_HOST=localhost:9443, không có login lưu sẵn)
+  không khai CA                                rc=1 Get "https://localhost:9443/api/v4/user": tls: failed to verify certificate: x509: “localhost” certificate is not / trusted.
+                                                 -> (bắt tay TLS hỏng)
+  GLAB_CA_CERT                                 rc=0 t20-tls-bot
+                                                 -> GET /api/v4/user
+  GLAB_CA_CERT, GLAB_API_PROTOCOL=https        rc=0 t20-tls-bot
+                                                 -> GET /api/v4/user
+  GLAB_CA_CERT, GITLAB_HOST=https://...        rc=0 t20-tls-bot
+                                                 -> GET /api/v4/user
+  SSL_CERT_FILE                                rc=0 t20-tls-bot
+                                                 -> GET /api/v4/user
+  GLAB_SKIP_TLS_VERIFY=true                    rc=0 t20-tls-bot
+                                                 -> GET /api/v4/user
+  GLAB_CA_CERT trỏ file không có               rc=1 error reading cert file: open <tmp>/none.pem: no such file / or directory.
+                                                 -> (không có request tới proxy)
+  GLAB_CA_CERT là CA khác                      rc=1 Get "https://localhost:9443/api/v4/user": tls: failed to verify certificate: x509: certificate signed by unknown / authority.
+                                                 -> (bắt tay TLS hỏng)
+  ca_cert lưu theo host trong config glab      rc=0 t20-tls-bot
+                                                 -> GET /api/v4/user
+
+[2] glab và đường dẫn con (https://localhost:9444/gitlab), luôn có GLAB_CA_CERT
+  không khai đường dẫn con                     rc=1 glab: HTTP 404
+                                                 -> GET /api/v4/user
+  GITLAB_SUBFOLDER=gitlab                      rc=0 t20-tls-bot
+                                                 -> GET /gitlab/api/v4/user
+  GITLAB_HOST=localhost:9444/gitlab            rc=0 t20-tls-bot
+                                                 -> GET /gitlab/api/v4/user
+  GITLAB_HOST=https://localhost:9444/gitlab    rc=0 t20-tls-bot
+                                                 -> GET /gitlab/api/v4/user
+  GITLAB_API_HOST=localhost:9444/gitlab        rc=0 t20-tls-bot
+                                                 -> GET /gitlab/api/v4/user
+
+[3] Các dạng lệnh adapter sẽ dùng: gốc
+  api projects/<đường dẫn mã hóa>              rc=0 https://localhost:9443/sandbox/team/t20-tls.git
+                                                 -> GET /api/v4/projects/sandbox%2Fteam%2Ft20-tls
+  api --paginate, 2 mỗi trang                  rc=0 5 label
+                                                 -> GET /api/v4/projects/sandbox%2Fteam%2Ft20-tls/labels?per_page=2; GET /api/v4/projects/sandbox%2Fteam%2Ft20-tls/labels?id=sandbox%2Fteam%2Ft20-tls&include_ancestor_groups=true&page=2&per_page=2&with_counts=false; GET /api/v4/projects/sandbox%2Fteam%2Ft20-tls/labels?id=sandbox%2Fteam%2Ft20-tls&include_ancestor_groups=true&page=3&per_page=2&with_counts=false
+  api graphql                                  rc=0 {"data":{"project":{"fullPath":"sandbox/team/t20-tls"}}}
+                                                 -> POST /api/graphql
+  issue create -R <đường dẫn>                  rc=0 https://localhost:9443/sandbox/team/t20-tls/-/work_items/7
+                                                 -> GET /api/v4/projects/sandbox%2Fteam%2Ft20-tls?license=true&with_custom_attributes=true; POST /api/v4/projects/sandbox%2Fteam%2Ft20-tls/issues
+  issue list -R <đường dẫn>                    rc=0 7 issue
+                                                 -> GET /api/v4/projects/sandbox%2Fteam%2Ft20-tls/issues?in=title%2Cdescription&order_by=created_at&page=1&per_page=30&sort=desc&state=opened
+  mr create -R, origin là SSH                  rc=1 Failed to create merge request. Created recovery file: <tmp>/glab/recover/sandbox/team/t20-tls/mr.json / Run the command again with the '--recover' option to retry. / none of
+                                                 -> (không có request tới proxy)
+  mr create -R, origin là HTTPS                rc=0 https://localhost:9443/sandbox/team/t20-tls/-/merge_requests/8
+                                                 -> GET /api/v4/projects/sandbox%2Fteam%2Ft20-tls?license=true&with_custom_attributes=true; POST /api/v4/projects/sandbox%2Fteam%2Ft20-tls/merge_requests
+  issue list trong repo, không -R              rc=0 7 issue
+                                                 -> GET /api/v4/projects/sandbox%2Fteam%2Ft20-tls/issues?in=title%2Cdescription&order_by=created_at&page=1&per_page=30&sort=desc&state=opened
+
+[3] Các dạng lệnh adapter sẽ dùng: đường dẫn con
+  api projects/<đường dẫn mã hóa>              rc=0 https://localhost:9444/gitlab/sandbox/team/t20-tls.git
+                                                 -> GET /gitlab/api/v4/projects/sandbox%2Fteam%2Ft20-tls
+  api --paginate, 2 mỗi trang                  rc=0 5 label
+                                                 -> GET /gitlab/api/v4/projects/sandbox%2Fteam%2Ft20-tls/labels?per_page=2; GET /gitlab/api/v4/projects/sandbox%2Fteam%2Ft20-tls/labels?id=sandbox%2Fteam%2Ft20-tls&include_ancestor_groups=true&page=2&per_page=2&with_counts=false; GET /gitlab/api/v4/projects/sandbox%2Fteam%2Ft20-tls/labels?id=sandbox%2Fteam%2Ft20-tls&include_ancestor_groups=true&page=3&per_page=2&with_co
+  api graphql                                  rc=0 {"data":{"project":{"fullPath":"sandbox/team/t20-tls"}}}
+                                                 -> POST /gitlab/api/graphql
+  issue create -R <đường dẫn>                  rc=0 https://localhost:9444/gitlab/sandbox/team/t20-tls/-/work_items/8
+                                                 -> GET /gitlab/api/v4/projects/sandbox%2Fteam%2Ft20-tls?license=true&with_custom_attributes=true; POST /gitlab/api/v4/projects/sandbox%2Fteam%2Ft20-tls/issues
+  issue list -R <đường dẫn>                    rc=0 8 issue
+                                                 -> GET /gitlab/api/v4/projects/sandbox%2Fteam%2Ft20-tls/issues?in=title%2Cdescription&order_by=created_at&page=1&per_page=30&sort=desc&state=opened
+  mr create -R, origin là SSH                  rc=1 Failed to create merge request. Created recovery file: <tmp>/glab/recover/sandbox/team/t20-tls/mr.json / Run the command again with the '--recover' option to retry. / none of
+                                                 -> (không có request tới proxy)
+  mr create -R, origin là HTTPS                rc=0 https://localhost:9444/gitlab/sandbox/team/t20-tls/-/merge_requests/9
+                                                 -> GET /gitlab/api/v4/projects/sandbox%2Fteam%2Ft20-tls?license=true&with_custom_attributes=true; POST /gitlab/api/v4/projects/sandbox%2Fteam%2Ft20-tls/merge_requests
+  issue list trong repo, không -R              rc=0 8 issue
+                                                 -> GET /gitlab/api/v4/projects/sandbox%2Fteam%2Ft20-tls/issues?in=title%2Cdescription&order_by=created_at&page=1&per_page=30&sort=desc&state=opened
+
+[3b] origin là SSH, đứng trong repo, -R <đường dẫn>, đường dẫn con: cách nào chạy được
+  issue list -R                                rc=0 8 issue
+                                                 -> GET /gitlab/api/v4/projects/sandbox%2Fteam%2Ft20-tls/issues?in=title%2Cdescription&order_by=created_at&page=1&per_page=30&sort=desc&state=opened
+  api                                          rc=0 sandbox/team/t20-tls
+                                                 -> GET /gitlab/api/v4/projects/sandbox%2Fteam%2Ft20-tls
+  mr create, chạy từ thư mục ngoài repo        rc=0 https://localhost:9444/gitlab/sandbox/team/t20-tls/-/merge_requests/10
+                                                 -> GET /gitlab/api/v4/projects/sandbox%2Fteam%2Ft20-tls?license=true&with_custom_attributes=true; POST /gitlab/api/v4/projects/sandbox%2Fteam%2Ft20-tls/merge_requests
+  mr create, GITLAB_SSH_HOST=localhost         rc=1 Failed to create merge request. Created recovery file: <tmp>/glab/recover/sandbox/team/t20-tls/mr.json / Run the command again with the '--recover' option to retry. / none of
+                                                 -> (không có request tới proxy)
+  api POST merge_requests                      rc=0 https://localhost:9444/gitlab/sandbox/team/t20-tls/-/merge_requests/11
+                                                 -> POST /gitlab/api/v4/projects/sandbox%2Fteam%2Ft20-tls/merge_requests
+
+[4] git ls-remote với tổ hợp git -c của change push
+  gốc: không khai CA                           rc=128 fatal: unable to access 'https://localhost:9443/sandbox/team/t20-tls.git/': SSL certificate problem: unable to get local issuer certificate
+                                                 -> (bắt tay TLS hỏng)
+  gốc: http.<url>.sslCAInfo                    rc=0 
+                                                 -> GET /sandbox/team/t20-tls.git/info/refs?service=git-upload-pack; POST /sandbox/team/t20-tls.git/git-upload-pack
+  gốc: http.sslCAInfo                          rc=0 
+                                                 -> GET /sandbox/team/t20-tls.git/info/refs?service=git-upload-pack; POST /sandbox/team/t20-tls.git/git-upload-pack
+  gốc: GIT_SSL_CAINFO                          rc=0 
+                                                 -> GET /sandbox/team/t20-tls.git/info/refs?service=git-upload-pack; POST /sandbox/team/t20-tls.git/git-upload-pack
+  gốc: remote SSH, insteadOf                   rc=0 
+                                                 -> GET /sandbox/team/t20-tls.git/info/refs?service=git-upload-pack; POST /sandbox/team/t20-tls.git/git-upload-pack
+  đường dẫn con: không khai CA                 rc=128 fatal: unable to access 'https://localhost:9444/gitlab/sandbox/team/t20-tls.git/': SSL certificate problem: unable to get local issuer certificate
+                                                 -> (bắt tay TLS hỏng)
+  đường dẫn con: http.<url>.sslCAInfo          rc=0 
+                                                 -> GET /gitlab/sandbox/team/t20-tls.git/info/refs?service=git-upload-pack; POST /gitlab/sandbox/team/t20-tls.git/git-upload-pack
+  đường dẫn con: http.sslCAInfo                rc=0 
+                                                 -> GET /gitlab/sandbox/team/t20-tls.git/info/refs?service=git-upload-pack; POST /gitlab/sandbox/team/t20-tls.git/git-upload-pack
+  đường dẫn con: GIT_SSL_CAINFO                rc=0 
+                                                 -> GET /gitlab/sandbox/team/t20-tls.git/info/refs?service=git-upload-pack; POST /gitlab/sandbox/team/t20-tls.git/git-upload-pack
+  đường dẫn con: remote SSH, insteadOf         rc=0 
+                                                 -> GET /gitlab/sandbox/team/t20-tls.git/info/refs?service=git-upload-pack; POST /gitlab/sandbox/team/t20-tls.git/git-upload-pack
+  CA khác                                      rc=128 fatal: unable to access 'https://localhost:9443/sandbox/team/t20-tls.git/': SSL certificate problem: unable to get local issuer certificate
+                                                 -> (bắt tay TLS hỏng)
+  file CA không có                             rc=128 fatal: unable to access 'https://localhost:9443/sandbox/team/t20-tls.git/': error setting certificate verify locations:  CAfile: <tmp>/none.pem CApath: none
+                                                 -> (không có request tới proxy)
+
+[5] URL raw theo SHA (project private, không đăng nhập: GitLab chuyển tới trang đăng nhập)
+  https://localhost:9443/sandbox/team/t20-tls/-/raw/<sha>/README.md -> 302 https://localhost:9443/users/sign_in
+  https://localhost:9444/gitlab/sandbox/team/t20-tls/-/raw/<sha>/README.md -> 302 https://localhost:9444/gitlab/users/sign_in
+
+Dọn: đã thu hồi token tạm.
