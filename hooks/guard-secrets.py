@@ -22,6 +22,11 @@ SECRET_RE = re.compile("|".join([
     B + r"credentials(?:\.json)?" + E,
     r"service-account[A-Za-z0-9._-]*\.json",
     r"\.pem" + E,
+    # GitLab: super-board's bot token files, glab's own login, and the glab commands that print it.
+    r"\.config/super-board" + E,
+    B + r"glab-cli/config\.yml" + E,
+    B + r"glab\s+auth\s+status\b[^;&|\n]*\s(?:-[A-Za-z]*t[A-Za-z]*|--show-token)" + E,
+    B + r"glab\s+config\s+get\b[^;&|\n]*\stoken" + E,
 ]))
 
 # The one sanctioned way to ask "is KEY set?": super-board-env-check.sh prints
@@ -31,7 +36,7 @@ ENV_CHECK = re.compile(
     r"^[ \t]*(?:(?:bash|sh)[ \t]+)?(?:[A-Za-z0-9_./-]*/)?super-board-env-check\.sh"
     r"(?:[ \t]+[A-Za-z0-9_./=-]+)*[ \t]*\Z")
 
-REASON = ("Blocked by guard-secrets: this touches a secret file. Read the checked-in example env "
+REASON = ("Blocked by guard-secrets: this touches a secret file or prints a token. Read the checked-in example env "
           "file (.env.example) for the key names, or ask the user to run the command themselves "
           "with the ! prefix.")
 

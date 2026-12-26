@@ -12,6 +12,10 @@ update or delete one of them: an explicit refspec (`feat:main`, `+main`, `HEAD:r
 protected branch is checked out. Force flags (`-f`, `--force`, `--force-with-lease`) are named in
 the reason; force pushes to feature branches stay allowed (the rebase pass needs them).
 
+Also denied, on every branch: the GitLab push options that merge without the gate
+(`-o merge_request.auto_merge`, `-o merge_request.merge_when_pipeline_succeeds`). Other push
+options are allowed.
+
 SB_ALLOW_PROTECTED_PUSH=1 in Claude Code's environment turns it off for a session.
 Its own errors never block a tool call: anything unexpected exits 0 with no output.
 """
@@ -24,6 +28,7 @@ import sys
 
 GIT_VALUE_OPTS = {"-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
 PUSH_VALUE_OPTS = {"--repo", "--receive-pack", "--exec", "-o", "--push-option", "--signed"}
+AUTO_MERGE = {"merge_request.auto_merge", "merge_request.merge_when_pipeline_succeeds"}
 FORCE = re.compile(r"^(-f|--force|--force-with-lease(=.*)?|--force-if-includes)$")
 
 
@@ -77,7 +82,7 @@ def branch_name(ref):
 
 
 def pushes(command, cwd):
-    """[(git_dir, flags, positional)] for every `git push` in the command."""
+    """[(git_dir, flags, positional, push_options)] for every `git push` in the command."""
     found, d = [], cwd
     for tokens in segments(command):
         while tokens and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0]):
@@ -92,12 +97,15 @@ def pushes(command, cwd):
             continue
         if os.path.basename(cmd) != "git":
             continue
-        git_dir, i = d, 0
+        git_dir, options, i = d, [], 0
         while i < len(args) and args[i].startswith("-"):
             if args[i] == "-C" and i + 1 < len(args):
                 git_dir = os.path.normpath(os.path.join(git_dir, os.path.expanduser(args[i + 1])))
                 i += 2
             elif args[i] in GIT_VALUE_OPTS:
+                key, _, value = (args[i + 1] if i + 1 < len(args) else "").partition("=")
+                if args[i] == "-c" and key.lower() == "push.pushoption":
+                    options.append(value)
                 i += 2
             else:
                 i += 1
@@ -111,12 +119,18 @@ def pushes(command, cwd):
                 break
             if a in PUSH_VALUE_OPTS:
                 j += 1
+                if a in ("-o", "--push-option") and j < len(args):
+                    options.append(args[j])
+            elif a.startswith("--push-option="):
+                options.append(a.split("=", 1)[1])
+            elif re.match(r"^-o.", a):
+                options.append(a[2:])
             elif a.startswith("-"):
                 flags.append(a)
             elif not re.match(r"^\d*[<>]", a):
                 positional.append(a)
             j += 1
-        found.append((git_dir, flags, positional))
+        found.append((git_dir, flags, positional, options))
     return found
 
 
@@ -147,7 +161,15 @@ def check(command, cwd, protected, branch_of):
     """None when allowed, else the deny reason. branch_of(dir) -> checked-out branch or None."""
     if not re.search(r"\bpush\b", command):
         return None
-    for git_dir, flags, positional in pushes(command, cwd):
+    for git_dir, flags, positional, options in pushes(command, cwd):
+        auto = next((o for o in options if o.split("=", 1)[0].strip() in AUTO_MERGE), None)
+        if auto:
+            return (
+                "Blocked: push option %s makes GitLab merge without the merge gate.\n"
+                "Push without it; super-board-merge-gate.sh merges after review. If this really is "
+                "intended, ask the user to run it, or start Claude Code with "
+                "SB_ALLOW_PROTECTED_PUSH=1." % auto
+            )
         force = any(FORCE.match(f) for f in flags) or any(p.startswith("+") for p in positional[1:])
         deleting = any(f in ("-d", "--delete") for f in flags)
         hit = None
