@@ -37,10 +37,12 @@ ALLOWED = {
     'scripts/super-board-throttle.sh': 'inside the GitHub path',
     'scripts/super-board-setup.py': 'installs and checks the CLIs; the old-board migration is GitHub only',
     'install.sh': 'names the files it copies',
+    'get.sh': 'says which CLIs are there',
     'skills/super-board/references/onboard.md': 'describes signing in to one forge',
     'skills/super-board/references/onboard-gitlab.md': 'signing in to GitLab and making the project',
     'skills/super-board/references/second-account.md': "adding the robot's own GitHub account",
     'skills/super-board/references/forge/github.md': 'what differs on GitHub',
+    'skills/super-board/references/forge/gitlab.md': 'signing in to GitLab, and why a lane does not push by itself',
     'skills/git-sync/SKILL.md': 'pushes as the user',
     'hooks/guard-protected-push.py': 'the hook that reads git push commands',
     'hooks/guard-secrets.py': 'the hook that blocks glab commands printing a token',
@@ -91,6 +93,11 @@ class ForgeCallers(unittest.TestCase):
         self.assertEqual(unknown, [], 'calls a forge outside the adapters: use a super-board-forge.py verb')
         stale = sorted((set(ALLOWED) | set(NOT_MOVED)) - set(found))
         self.assertEqual(stale, [], 'no longer calls a forge: take it off the list')
+
+    def test_every_dispatcher_tells_its_worker_the_card_is_claimed(self):
+        # On GitLab a second claim by the same bot is lost: a worker that claims again never starts.
+        for name in ('workflows/super-board-wave.js', 'scripts/super-board-lane.sh', 'scripts/super-board-run.sh'):
+            self.assertIn('call neither issue claim nor issue release', (ROOT / name).read_text(encoding='utf-8'), name)
 
     def test_the_pattern_sees_each_way_to_call(self):
         for line in ('gh issue view 1', 'x=$(gh "$@")', '["gh", *args]', "run(['gh', 'pr'])", 'glab api x', 'git push -u origin HEAD',

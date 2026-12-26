@@ -118,4 +118,10 @@ echo "$OUT10" | jq -e '.["61"].verdict == "sequence" and .["61"].tag == "overlap
 echo "$OUT10" | jq -e '.["62"].verdict == "proceed" and (.["60"] | has("_files") | not)' >/dev/null \
   || fail "#62 is clean and no internal _files leaks: $OUT10"
 
-echo "PASS: test-preflight.sh (10 scenarios)"
+# 11 — the config names the repo; an agent need not look it up.
+echo '{"repo":{"remote":"https://github.com/acme/app.git"}}' > "$TMP/board.json"; : > "$GH_LOG"
+OUT11=$(PATH="$TMP/bin:$PATH" "$PRE" --config "$TMP/board.json" --issues 62)
+echo "$OUT11" | jq -e '.["62"].verdict == "proceed"' >/dev/null || fail "--config alone must do: $OUT11"
+grep -q -- '--repo acme/app' "$GH_LOG" || fail "the config's repo must be the one checked: $(cat "$GH_LOG")"
+
+echo "PASS: test-preflight.sh (11 scenarios)"

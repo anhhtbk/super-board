@@ -132,6 +132,7 @@ class ForgeError(Exception):
 def load(name):
     """Import a script that sits beside this one (their names have dashes)."""
     path = Path(__file__).resolve().with_name(name)
+    sys.dont_write_bytecode = True  # a run needs a clean tree
     spec = importlib.util.spec_from_file_location(path.stem.replace('-', '_'), path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -417,6 +418,9 @@ def parse(argv):
     for flags, options in arguments:
         parser.add_argument(*flags, **options)
     args = parser.parse_args(argv[2:])
+    if args.repo is not None and not re.fullmatch(r'\S+/\S+', args.repo):
+        # Asking the forge would read as "no such project", and that halts the run.
+        raise ForgeError(USAGE, f'--repo is {args.repo!r}; use the full name, like owner/app')
     if args.best_effort and not best_effort:
         raise ForgeError(USAGE, f'{name} does not take --best-effort')
     one_of = ONE_OF.get(name)
@@ -475,7 +479,7 @@ def call(*argv):
     forge = adapter(board)
     method = getattr(forge, re.sub('[ -]', '_', name), None)
     if not method:
-        raise ForgeError(CONFIG, f'{name} is not fully supported yet on {forge.name}')
+        raise ForgeError(CONFIG, f'{name} is not available on {forge.name}')
     data = method(args)
     return pick(kind, args.fields, data) if kind else data
 

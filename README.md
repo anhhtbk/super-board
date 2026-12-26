@@ -31,7 +31,7 @@
 
 Before you start:
 
-- [ ] Claude Code, and `gh` with board access: `gh auth refresh -s project,read:project,repo`
+- [ ] Claude Code, and your forge's CLI signed in ([GitHub or GitLab](docs/forges.md)). For GitHub: `gh auth refresh -s project,read:project,repo`
 - [ ] Dynamic workflows on in `/config` ([backends](docs/super-board/README.md#backends))
 - [ ] `verify_commands` set in your config, so the merge gate can prove the build ([setup notes](docs/super-board/README.md#setup-notes))
 
@@ -49,7 +49,7 @@ Or as a Claude Code plugin:
 ```
 
 > [!NOTE]
-> The plugin ships the skills only. Run `/super-board:super-board onboard` and its 🔍 Checks step adds the guard hooks, scripts and workflows. Needs Claude Code, `gh`, `jq`, bash 3.2+ and Python 3.9+; the installer checks.
+> The plugin ships the skills only. Run `/super-board:super-board onboard` and its 🔍 Checks step adds the guard hooks, scripts and workflows. Needs Claude Code, `gh` (or `glab` for a GitLab board), `jq`, bash 3.2+ and Python 3.9+; the installer checks.
 
 ### Security
 
@@ -84,7 +84,7 @@ curl -fsSL https://raw.githubusercontent.com/EricTechPro/super-board/main/get.sh
 /super-board onboard
 ```
 
-Checks · GitHub · Board · Branch · AGENTS.md · Policies · Bug sources · Review. <kbd>Enter</kbd> takes the recommended answer.
+Checks · GitHub/GitLab · Board · Branch · AGENTS.md · Policies · Bug sources · Review. <kbd>Enter</kbd> takes the recommended answer.
 
 ### 3. Run
 

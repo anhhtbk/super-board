@@ -39,7 +39,7 @@ In Codex the skill is not a slash command: it is `$super-board <verb>`, found in
 | Optional learning after a successfully completed run | `references/calibration.md` (external installed skill; bounded receipt; explicit existing-skill edit paths) |
 | Config structure questions | `references/config-schema.json` |
 | Budget of forge calls / rate-limit recovery | `references/rate-limit-etiquette.md` |
-| What differs on this board's forge | `references/forge/github.md` |
+| What differs on this board's forge | `references/forge/<forge>.md`: `github.md` or `gitlab.md` |
 
 ## Orchestrator vs worker — the cardinal rule
 

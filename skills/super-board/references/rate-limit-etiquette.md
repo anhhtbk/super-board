@@ -2,7 +2,7 @@
 
 The dispatcher's rate guard only protects the dispatcher's own ticks. Workers (Builder / Tester / Reviewer) run as independent sessions and **share one login and its limits** with each other and with the person.
 
-This file is the worker-side contract. Every worker MUST follow it. What the limits are, and what each verb costs, is in the notes of your board's forge: `forge/github.md` → "The hourly budget". `help --lane <lane>` names the file to read.
+This file is the worker-side contract. Every worker MUST follow it. What the limits are, and what each verb costs, is in the notes of your board's forge: `forge/github.md` → "The hourly budget", or `forge/gitlab.md` → "Rate limits". `help --lane <lane>` names the file to read.
 
 ## Rules
 
@@ -40,7 +40,8 @@ When `truth_gate` triggers adversarial mode, each sub-agent (Code-grounder, Hist
 
 ## 4. Log remaining quota in your exit handoff comment
 
-Every worker's PR handoff comment MUST include the line that `run quota` prints, copied as is:
+Every worker's PR handoff comment MUST include the line that `run quota` prints, copied as is
+(GitLab has no quota, so it prints none and the comment has no such line):
 
 ```
 gh-quota-on-exit: graphql=<n>/5000 rest=<n>/5000

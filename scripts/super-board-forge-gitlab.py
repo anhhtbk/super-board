@@ -31,6 +31,8 @@ COLORS = ('#6B7280', '#428BCA', '#ED9121', '#8E44AD', '#0E7490', '#C0392B', '#2E
 DROPPED = 'dropped'
 # Which lanes a card takes. issue label adds only a label that exists.
 ROUTES = {'feature': '#1D76DB', 'bug': '#D73A4A', 'qa': '#8E44AD'}
+# What a lane puts on a card for people to see.
+MARKS = {'needs-you': '#F1C40F', 'loop:in-build': '#FFA500', 'loop:in-qa': '#FFA500', 'loop:in-review': '#FFA500'}
 BOARD = 'super-board'
 PAGE = 100
 # A host may cut a command off after two minutes, so a longer wait is a halt.
@@ -1067,7 +1069,7 @@ until then. If your host ends a command sooner, run the gate in the background, 
     def board_setup(self, args):
         """Labels first, then the board that shows them. What is there stays as it is."""
         made, labels = [], {label['name']: label['id'] for label in self.read('labels')}
-        for name, color in {**dict(zip(COLUMNS, COLORS)), DROPPED: '#868686', **ROUTES}.items():
+        for name, color in {**dict(zip(COLUMNS, COLORS)), DROPPED: '#868686', **ROUTES, **MARKS}.items():
             if name not in labels:
                 labels[name] = self.write('POST', f'{self.path()}/labels', {'name': name, 'color': color}, f'Label outcome unknown for {name}; inspect before retrying')['id']
                 made.append(f'label {name}')

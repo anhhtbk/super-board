@@ -31,7 +31,9 @@
 # per issue. The quota guard runs first.
 #
 # Usage:
-#   super-board-preflight.sh --repo <owner/name> --issues <N[,M…]>
+#   super-board-preflight.sh --issues <N[,M…]>
+#                            [--config <cfg>]            # the board; its repo is the one checked
+#                            [--repo <owner/name>]       # another repo than the config's
 #                            [--inflight <cards.json>]   # [{number,title,status}] board cards
 #                            [--files a/b.ts,c/d.ts]     # paths the card will touch (else: parsed from body)
 #                            [--threshold 0.6]           # title Jaccard for a duplicate
@@ -46,10 +48,10 @@
 # a blind pre-flight never says proceed).
 set -euo pipefail
 
-REPO=""; ISSUES=""; INFLIGHT=""; FILES=""; THRESHOLD="0.6"
+WHERE=(); ISSUES=""; INFLIGHT=""; FILES=""; THRESHOLD="0.6"
 while [ $# -gt 0 ]; do
   case "$1" in
-    --repo)      REPO="$2"; shift 2 ;;
+    --repo|--config) WHERE+=("$1" "$2"); shift 2 ;;
     --issues|--issue) ISSUES="$2"; shift 2 ;;
     --inflight)  INFLIGHT="$2"; shift 2 ;;
     --files)     FILES="$2"; shift 2 ;;
@@ -57,22 +59,22 @@ while [ $# -gt 0 ]; do
     *) echo "unknown arg: $1" >&2; exit 64 ;;
   esac
 done
-[ -n "$REPO" ] && [ -n "$ISSUES" ] || { echo "usage: --repo <owner/name> --issues <N[,M…]>" >&2; exit 64; }
+[ -n "$ISSUES" ] || { echo "usage: --issues <N[,M…]> [--config <cfg>] [--repo <owner/name>]" >&2; exit 64; }
 echo "$ISSUES" | grep -Eq '^[0-9]+(,[0-9]+)*$' || { echo "--issues must be numbers: $ISSUES" >&2; exit 64; }
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-forge() { python3 "$HERE/super-board-forge.py" "$@"; }
-forge run guard 200 --repo "$REPO" || exit $?
+forge() { python3 "$HERE/super-board-forge.py" "$@" ${WHERE[@]+"${WHERE[@]}"}; }
+forge run guard 200 || exit $?
 
-MERGED=$(forge change list --repo "$REPO" --state merged --limit 100 --fields number,title,body,url) || exit $?
-OPEN=$(forge change list --repo "$REPO" --state open --limit 100 --fields number,title,body,url,headRefName,files) || exit $?
-CLOSED=$(forge issue list --repo "$REPO" --state closed --limit 100 --fields number,title,body,stateReason) || exit $?
+MERGED=$(forge change list --state merged --limit 100 --fields number,title,body,url) || exit $?
+OPEN=$(forge change list --state open --limit 100 --fields number,title,body,url,headRefName,files) || exit $?
+CLOSED=$(forge issue list --state closed --limit 100 --fields number,title,body,stateReason) || exit $?
 CARDS="[]"
 [ -n "$INFLIGHT" ] && CARDS=$(cat "$INFLIGHT")
 
 TARGETS="[]"
 for n in ${ISSUES//,/ }; do
-  one=$(forge issue get "$n" --repo "$REPO" --fields number,title,body) || exit $?
+  one=$(forge issue get "$n" --fields number,title,body) || exit $?
   TARGETS=$(jq -c --argjson one "$one" '. + [$one]' <<<"$TARGETS")
 done
 

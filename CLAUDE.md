@@ -35,7 +35,7 @@ Workers (`super-build`, `super-qa`, `super-review`) share the dispatcher's login
 - `run guard 200` at worker start and before any burst of forge calls.
 - Prefer local `git blame` / `git log` over a forge call for any sub-agent that doesn't need fresh state.
 - Cap adversarial sub-agents at 50 forge calls each. If a sub-agent runs out, it returns `confidence: insufficient_data` rather than burning the shared quota.
-- Append the `gh-quota-on-exit:` line that `run quota` prints to the PR handoff comment.
+- Append the `gh-quota-on-exit:` line that `run quota` prints to the PR handoff comment (GitLab prints none).
 
 See `skills/super-board/references/rate-limit-etiquette.md` for the full discipline, and `references/forge/<forge>.md` for what differs per forge.
 
@@ -71,6 +71,14 @@ else (and no label) is built. Change routing in `scripts/super-board-wave-plan.s
 `workflows/super-board-wave.js` and `run.md` → "Lanes and label routing" together.
 
 Skills call the dispatcher scripts as `.claude/bin/<script>`.
+
+## Forges
+
+A board is on GitHub or GitLab: the config's `forge` key, `github` when absent. Only
+`scripts/super-board-forge-<forge>.py` calls `gh` or `glab`; everything else uses the verbs of
+`scripts/super-board-forge.py`. Values and sign-in: `docs/forges.md`; what differs:
+`skills/super-board/references/forge/<forge>.md`. Run `python3 tests/live/test_gitlab.py` before a PR
+that touches the GitLab adapter, and put its result in the PR.
 
 ## Writing
 

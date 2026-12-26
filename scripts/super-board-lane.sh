@@ -156,6 +156,7 @@ if forge_help.returncode:
 
 resolver_path = script_path.with_name('super-board-skills-ready.py')
 try:
+    sys.dont_write_bytecode = True  # a run needs a clean tree
     spec = importlib.util.spec_from_file_location('skills_ready', resolver_path)
     resolver = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(resolver)
@@ -182,6 +183,7 @@ Card: {json.dumps(card)}
 Read .claude/skills/{skill}/SKILL.md and .claude/skills/super-board/references/run.md → {section} lifecycle; follow all its board, branch, worktree, comments, test and merge requirements.
 {forge_help.stdout.strip()}
 Run `run guard` before a burst of calls and `run check` before new writes, migrations and merges; exit 79 means status=halted, no more forge calls, preserve claims/worktree/card/approval. Never retry a mutation.
+This card is already claimed for you, and the claim is released for you: call neither issue claim nor issue release.
 Use .claude/bin/super-board-pr-body.sh for owned PR blocks; follow writing-standard.md and pr-author-notes.md.
 Use your own worktree under .claude/worktrees/; never edit the main checkout. Clean up on ordinary exit, preserve work on halt/interruption.
 {backend.label} adaptation: do not launch Claude or other sub-agents. Perform preflight, classification, independent review and truth-check duties inline. This changes the execution host, never the evidence requirements, confidence threshold or merge policy.

@@ -48,6 +48,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Callable
 
+sys.dont_write_bytecode = True  # a run needs a clean tree
 _spec = importlib.util.spec_from_file_location("super_board_forge", Path(__file__).with_name("super-board-forge.py"))
 assert _spec is not None and _spec.loader is not None
 forge = importlib.util.module_from_spec(_spec)

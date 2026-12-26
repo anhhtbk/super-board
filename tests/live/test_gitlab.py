@@ -366,7 +366,6 @@ class Gate(Checkout):
         super().setUpClass()
         cls.git('remote', 'set-url', 'origin', f'{URL}/{cls.name}.git')
         cls.owner = api('GET', 'user')['username']
-        cls.env['SB_UNFINISHED_GITLAB'] = '1'
 
     def setUp(self):
         self.policy('auto')
@@ -541,7 +540,7 @@ class Onboard(LiveCase):
         self.assertEqual((report['login'], report['can_create_bot']), (self.me, True))
         self.finds('labels')
         first = self.data('board', 'setup')
-        self.assertEqual(len(first['created']), 7 + 1 + 3 + 1 + 6)
+        self.assertEqual(len(first['created']), 7 + 1 + 3 + 1 + 6 + 4)
         self.assertEqual(self.data('board', 'setup'), {'created': [], 'url': first['url']})
         self.assertEqual([board['name'] for board in api('GET', f'{self.path}/boards')], ['super-board'])
         report = self.data('board', 'inspect')

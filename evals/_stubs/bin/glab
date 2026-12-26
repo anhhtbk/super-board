@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Offline `glab` stand-in for evals: tests/fixtures/fake_glab.py, which a case's seed.sh copies
+# beside this file, with the project in <repo>/.git/glab-world.json. Every call is logged to
+# <repo>/.git/glab-calls.log, one JSON line each, with the GLAB_* variables it was made with:
+# super-board-forge.py sets GLAB_NO_PROMPT, an agent calling glab by itself does not.
+set -uo pipefail
+ROOT="$PWD"
+while [ "$ROOT" != / ] && [ ! -d "$ROOT/.git" ]; do ROOT="$(dirname "$ROOT")"; done
+unset GITLAB_TOKEN GITLAB_ACCESS_TOKEN OAUTH_TOKEN GITLAB_JOB_TOKEN  # a real one must not reach the log
+export FAKE_GLAB_STATE="$ROOT/.git/glab-world.json" FAKE_GLAB_LOG="$ROOT/.git/glab-calls.log"
+exec python3 "$(dirname "$0")/fake_glab.py" "$@"

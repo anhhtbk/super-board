@@ -28,9 +28,8 @@ line that the token travels unencrypted.
 
 ## 1. Checks
 
-Add `--forge gitlab` to `super-board-setup.py fix` and `check`, so they ask for `glab` and not `gh`. Exit
-66 → show its reason and stop: GitLab boards are not open yet. `board-migrate` is for GitHub; for an
-older GitLab board run `$F board setup` in its place.
+Add `--forge gitlab` to `super-board-setup.py fix` and `check`, so they ask for `glab` and not `gh`.
+`board-migrate` is for GitHub; for an older GitLab board run `$F board setup` in its place.
 
 ## 2. 🔑 GitLab
 

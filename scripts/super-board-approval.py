@@ -17,6 +17,7 @@ import subprocess
 import sys
 from types import SimpleNamespace
 
+sys.dont_write_bytecode = True  # a run needs a clean tree
 _spec = importlib.util.spec_from_file_location("forge", Path(__file__).with_name("super-board-forge.py"))
 forge = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(forge)

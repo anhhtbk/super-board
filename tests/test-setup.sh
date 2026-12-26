@@ -345,7 +345,7 @@ done
 N=$(find "$R/.claude/super-board/backup" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')
 [ "$N" = 2 ] || fail "two fixes must keep two distinct backups, got $N"
 
-# 15 — a GitLab board: glab instead of gh, one config per project, warnings, and still locked.
+# 15 — a GitLab board: glab instead of gh, one config per project, and warnings.
 L="$WORK/lab"; C="$L/.claude/super-board/configs"; mkdir -p "$C" "$WORK/glab"; git -C "$L" init -q
 git -C "$L" remote add origin git@gitlab.test:Group/Team/App.git
 lab() { printf '{"forge":"gitlab","host":"claude","gitlab":{"url":"%s","project":"%s"}}' "$2" "$3" > "$C/$1.json"; }
@@ -353,8 +353,8 @@ glab() { printf '#!/bin/sh\necho "glab %s (abc)"\n' "$1" > "$WORK/glab/glab"; ch
 labcheck() { RC=0; OUT=$(PATH="$WORK/glab:$NOBIN" "$(command -v python3)" "$SETUP" check --root "$L" "$@") || RC=$?; }
 lab a https://gitlab.test group/team/app
 labcheck
-[ "$RC" = 66 ] || fail "a GitLab board is locked: want 66, got $RC"
-echo "$OUT" | q '.locked and (.verification[] | test("not fully supported yet"))' || fail "the lock must be named: $OUT"
+[ "$RC" = 1 ] || fail "a GitLab board without glab has something to fix: want 1, got $RC"
+echo "$OUT" | q '.verification[] | test("verify_commands")' || fail "a GitLab config needs its checks as any other: $OUT"
 echo "$OUT" | q '[.needs[].name] | index("glab") and (index("gh") | not)' || fail "a GitLab board needs glab, not gh: $OUT"
 echo "$OUT" | q '.forge_errors == {} and .forge_warnings == {}' || fail "a good GitLab config has nothing to say: $OUT"
 glab 1.138.9; labcheck
@@ -371,14 +371,11 @@ echo "$OUT" | grep -q '✗ .*b.json' || fail "a bad address is an error: $OUT"
 case "$OUT" in *s3cret*) fail "the address must not be echoed" ;; esac
 
 
-# 16 — a new GitLab board has no config yet: onboard says so with --forge, and is told of the lock.
+# 16 — a new GitLab board has no config yet: onboard says so with --forge.
 rm "$C"/*.json; glab 1.138.9; labcheck
 [ "$RC" = 1 ] && echo "$OUT" | q '([.needs[].name] | index("gh") and (index("glab") | not)) and .verification == {}' || fail "without --forge a new board is on GitHub: $OUT"
 labcheck --forge gitlab
-[ "$RC" = 66 ] || fail "a new GitLab board is locked: want 66, got $RC"
-echo "$OUT" | q '([.needs[].name] | index("glab") and (index("gh") | not)) and (.verification["the new board"] | test("not fully supported yet"))' || fail "a new GitLab board: $OUT"
-SB_UNFINISHED_GITLAB=1 labcheck --forge gitlab
-[ "$RC" = 1 ] && echo "$OUT" | q '.verification == {}' || fail "past the lock nothing is said about missing verify_commands: $OUT"
+[ "$RC" = 1 ] && echo "$OUT" | q '([.needs[].name] | index("glab") and (index("gh") | not)) and .verification == {}' || fail "a new GitLab board: $OUT"
 labcheck --forge gitea
 [ "$RC" != 0 ] && [ "$RC" != 1 ] && [ "$RC" != 66 ] || fail "an unknown forge is a usage error, got $RC"
 

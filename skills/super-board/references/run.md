@@ -67,10 +67,10 @@ bounded receipt and delegate the external skill after normal final reconciliatio
 
 | Check | Action on fail |
 |---|---|
-| Usable verification commands | Run `python3 .claude/bin/super-board-verification-ready.py --config <config>`. Exit 9 halts setup before dispatch: configure the owning project's checks, then restart explicitly. Exit 66 means the config's forge is not supported yet: stop, dispatch nothing. |
+| Usable verification commands | Run `python3 .claude/bin/super-board-verification-ready.py --config <config>`. Exit 9 halts setup before dispatch: configure the owning project's checks, then restart explicitly. |
 | Active config exists | Halt: "Run `super-board onboard` first." |
 | Project + required columns exist | Halt: "Project / columns missing. Run `super-board onboard` to repair." |
-| Forge login valid (`auth status`; board readable) | Halt with its error. How to sign in again is in your forge's notes (`forge/github.md` → "Signing in"). |
+| Forge login valid (`auth status`; board readable) | Halt with its error. How to sign in again is in your forge's notes (`forge/<forge>.md` → "Signing in"). |
 | GitLab board: login, bot, rights and settings | Run `.claude/bin/super-board-forge.py board inspect --config <config>`. Exit 66: show each problem with its fix and halt, dispatch nothing. Exit 0: show its `warnings`. The bot's token ending soon is one, with the command that renews it. |
 | `pre-flight.md` all items `[✓]` | Halt: "Pre-flight incomplete — fix these: [list]." |
 | No issues missing ACs in active columns | Halt: "N issues need clarification. Run `super-board lint`." |
@@ -267,7 +267,7 @@ in a sub-agent, before touching a worktree.
 [ ] .claude/bin/super-board-forge.py run guard 200
 [ ] build the in-flight list: .claude/bin/super-board-forge.py card list --config <cfg> (one call) → [{number,title,status}] for
     Building / QA / Review / Ready cards; save it to a temp file
-[ ] bash .claude/bin/super-board-preflight.sh --repo <owner/name> --issues <N[,M…]> \
+[ ] bash .claude/bin/super-board-preflight.sh --config <cfg> --issues <N[,M…]> \
          --inflight <file> [--files <paths you expect to touch>]
 [ ] judge each card: the script's verdict, then its `candidates` (near-misses) semantically
 [ ] act on the outcome below, then return one verdict per card
@@ -311,7 +311,7 @@ column), never built unchecked. `qa` cards are not pre-flighted: nothing is buil
 ### Builder (first pass)
 
 0. Legacy backend only: run the Builder pre-flight above in a sub-agent. Anything but `proceed`
-   (or a conflict-note `sequence`) → do what its row says, release the claim, exit.
+   (or a conflict-note `sequence`) → do what its row says, exit.
 1. Create worktree `.claude/worktrees/issue-<N>-build/` off `config.base_branch`.
 2. Create branch `issue-<N>-<slug>` from `config.base_branch` — unless one already exists
    (the card came back from Building after a stopped run): then check it out, keep its
@@ -627,25 +627,22 @@ column.
 
 ## Worker contract (every lane on claim)
 
-A claim is the bot's name as **assignee** on the issue, taken with `issue claim`. Assigning alone is not a lock: an issue can hold several assignees and adding one does not fail when another is there. So `issue claim` reads the list back and wins only when the bot is alone on it. Labels are descriptive only.
+A claim is the bot's name as **assignee** on the issue. The dispatcher takes it with `issue claim` before it starts a worker, holds it while the worker runs, and gives it back with `issue release`: the orchestrator per wave, `super-board-run.sh` per worker. **A worker calls neither.** Claiming again fails with exit 11 on GitLab, where any assignee, this bot too, means the card is taken; releasing would open the card to another run. Labels are descriptive only.
+
+Assigning alone is not a lock: an issue can hold several assignees and adding one does not fail when another is there. So `issue claim` reads the list back and wins only when the bot is alone on it. Exit 11 → another run has the card, own name already taken off; skip this dispatch. Exit 79 → unclear; the run halts, do not claim again.
 
 ```
-1. ATTEMPT CLAIM:
-   ├─ `issue claim <N>` (assigns the bot, then checks that nobody else did)
-   ├─ Exit 11 → another worker has it, own name already taken off again; skip this dispatch.
-   ├─ Exit 79 → unclear; the run halts. Do not claim again.
-   └─ Exit 0 → continue. Apply descriptive label
-       (loop:in-build / loop:in-qa / loop:in-review) for UI clarity only.
+1. The card is claimed for you. Apply descriptive label
+   (loop:in-build / loop:in-qa / loop:in-review) for UI clarity only.
 2. SANITY CHECK: issue body has `## Acceptance Criteria` with ≥1 bullet
    ├─ Missing → write the full Block template (see §4) with reason ❓
-   │           release claim (`issue release <N>`)
-   │           move card to Blocked, continue with next card.
+   │           move card to Blocked, exit.
    └─ Present → proceed.
 3. Do the lane's work (build / QA / review).
 4. If this lane opened a PR or pushed changes, refresh [PR author notes](pr-author-notes.md).
    Comment evidence on issue + PR (writing-standard.md § 4) and rewrite your PR body blocks.
 5. Move card to next column (or Blocked with the full §4 template; dropped on purpose → closed, Done, 🤷 comment).
-6. RELEASE CLAIM (`issue release <N>`) and remove descriptive label.
+6. Remove descriptive label and exit; the dispatcher releases the claim.
 ```
 
 The bot is `notifications.bot_identity` in the config: a robot account, or the user's own account on solo projects — onboard step 2 picks which. Without one, claim and release do nothing. Two sessions that share one bot cannot tell each other's claims apart; the locks below cover that.
@@ -789,21 +786,21 @@ Workers share the dispatcher's login and its limits. The dispatcher's `gh_rate_g
 - Every "move card X → Y" in the lifecycles above means `card move <issue> <Status>`; read one card with `card status <issue>`.
 - Call `run guard 200` at worker start and before any burst of calls (thread reads, sub-agent spawn, exit verification).
 - Adversarial sub-agents are capped at 50 forge calls each — prefer `git blame` (local).
-- Final PR handoff comment MUST include the `gh-quota-on-exit:` line, copied from `run quota`.
-- What each verb costs, and what to do on a secondary limit: `forge/github.md` → "The hourly budget".
+- Final PR handoff comment MUST include the `gh-quota-on-exit:` line, copied from `run quota` (it prints none on GitLab: leave it out).
+- What each verb costs, and what to do when a limit is hit: `forge/github.md` → "The hourly budget", `forge/gitlab.md` → "Rate limits".
 
 ## Worker self-check (mandatory on exit, every lane)
 
-Before releasing the claim assignee and exiting, every worker MUST verify:
+Before exiting, every worker MUST verify:
 
 - [ ] Issue comment AND PR comment both written (per "Commenting cadence" above).
-- [ ] Card column move's mutation returned success. **Trust the exit code of `card move`** — a re-read of the board was the per-worker quota tax (`rate-limit-etiquette.md` §2). If the mutation returned non-zero, preserve its unknown outcome, leave the assignee in place, and pause the run locally. Reconcile the remote card state before any repeat; never blindly retry a write or depend on a successful halt comment.
-- [ ] Claim released (`issue release <N>`) and the descriptive `loop:in-*` label removed.
+- [ ] Card column move's mutation returned success. **Trust the exit code of `card move`** — a re-read of the board was the per-worker quota tax (`rate-limit-etiquette.md` §2). If the mutation returned non-zero, preserve its unknown outcome and pause the run locally. Reconcile the remote card state before any repeat; never blindly retry a write or depend on a successful halt comment.
+- [ ] The descriptive `loop:in-*` label removed. The claim stays: the dispatcher releases it.
 - [ ] On failure handoff: `root-cause-hash:` line is present in the PR handoff comment (per "Root-cause hash" above).
 - [ ] On Block/Skip exit: the full template from `block-template.md` is populated on BOTH the issue and the PR (if a PR exists); the reason emoji is one of the nine in the vocabulary table (🔐 💳 🔑 ❓ 🛡 🧑 🤷 📦 🎨).
-- [ ] `gh-quota-on-exit:` line appended to PR handoff comment.
+- [ ] `gh-quota-on-exit:` line appended to PR handoff comment, when `run quota` prints one.
 
-A worker that cannot satisfy this checklist must NOT release its claim. It either fixes the gap and re-checks, or — if the gap itself is structural (e.g., the forge refusing to move the card) — it leaves the assignee in place and writes a halt comment so the runner's "no progress for 3 ticks" gate can fire deterministically.
+A worker that cannot satisfy this checklist fixes the gap and re-checks, or — if the gap itself is structural (e.g., the forge refusing to move the card) — writes a halt comment so the runner's "no progress for 3 ticks" gate can fire deterministically.
 
 ### Known issue — multi-attempt card moves (added 2026-05-22)
 
@@ -811,7 +808,7 @@ During the 2026-05-21 production run, several workers exited cleanly (process te
 
 Suspected causes:
 - Worker lost the response to a column move and exited "cleanly" without confirming its outcome. Preserve the unknown outcome and pause; do not claim success or blindly repeat the mutation.
-- Worker's super-build/super-qa/super-review skill silently caught the move error and proceeded to assignee-release without surfacing the failure.
+- Worker's super-build/super-qa/super-review skill silently caught the move error and exited without surfacing the failure.
 
 **Mitigation for now:** the dispatcher's `reap_finished_locks` + assignee sweep + re-dispatch keep the pipeline rolling, so this is a wall-clock issue, not a correctness issue. A worker that doesn't move the card will eventually have another worker do it.
 

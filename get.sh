@@ -94,10 +94,13 @@ main() {
 
   # One grouped line: what is here ✓, what is not ✗ (onboard's 🔍 Checks installs it).
   local later="" ok="" t
-  for t in curl tar git python3 gh jq node; do
+  for t in curl tar git python3 gh glab jq node; do
     case "$t" in
       curl|tar) [ "$fetch" = "tar" ] || continue ;;
       git) [ "$fetch" = "git" ] || continue ;;
+      gh) have gh || have glab || { later="$later gh/glab"; continue; }  # the board's forge decides which
+          have gh || continue ;;
+      glab) have glab || continue ;;
     esac
     if have "$t" && { [ "$t" != node ] || have npx; }; then ok="${ok:+$ok · }$t"; else later="$later $t"; fi
   done

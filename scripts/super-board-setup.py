@@ -42,8 +42,7 @@ Before the first option rewrite it also saves the original card statuses to
 .claude/super-board/backup/board-<number>-<ts>.json for manual recovery.
 No card is deleted. Detected concurrent edits are preserved or halt recovery.
 
-Exit: 0 ok · 1 check found red items · 2 a gh call failed · 64 usage · 66 pack not found, or a
-config names a forge that is not supported yet.
+Exit: 0 ok · 1 check found red items · 2 a gh call failed · 64 usage · 66 pack not found.
 Stdlib only.
 """
 from __future__ import annotations
@@ -306,6 +305,7 @@ def installed_version(root):
 
 def forge_check(root, paths):
     """What each config says about its forge, offline: (forges in use, errors, warnings)."""
+    sys.dont_write_bytecode = True  # a run needs a clean tree
     spec = importlib.util.spec_from_file_location("super_board_forge", os.path.join(os.path.dirname(os.path.abspath(__file__)), "super-board-forge.py"))
     forge = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(forge)
@@ -364,22 +364,16 @@ def check(root, pack, host="claude", home=None, catalog=None, forge=None):
     configs = {}
     verification = {}
     host_errors = {}
-    locked = False
     paths = sorted(glob.glob(os.path.join(claude, "super-board", "configs", "*.json")))
     forges, forge_errors, forge_warnings = forge_check(root, paths)
     gate = [sys.executable, os.path.join(os.path.dirname(__file__), "super-board-verification-ready.py"), "--config"]
-    if forge and forge not in forges:
+    if forge:
         forges.add(forge)
-        ready = subprocess.run([*gate, "-"], input=json.dumps({"forge": forge}), capture_output=True, text=True)
-        if ready.returncode == 66:  # no config yet, so only the forge is judged
-            verification["the new board"] = ready.stderr.strip()
-            locked = True
     for p in paths:
         cfg = load_json(p)
         ready = subprocess.run([*gate, p], capture_output=True, text=True)
         if ready.returncode:
             verification[os.path.relpath(p, root)] = ready.stderr.strip()
-            locked = locked or ready.returncode == 66
         if isinstance(cfg, dict):
             if "host" in cfg and cfg["host"] not in HOSTS:
                 host_errors[os.path.relpath(p, root)] = (
@@ -423,7 +417,7 @@ def check(root, pack, host="claude", home=None, catalog=None, forge=None):
         "upgrade": older, "from": from_v or ("older" if older else None),
         "added_skills": upgrade_rec.get("added_skills", []),
         "missing": missing, "old_dirs": old_dirs, "configs": configs, "verification": verification,
-        "host_errors": host_errors, "forge_errors": forge_errors, "forge_warnings": forge_warnings, "locked": locked, "git": git,
+        "host_errors": host_errors, "forge_errors": forge_errors, "forge_warnings": forge_warnings, "git": git,
         "helper_skills": helpers, "security_audit": security_audit, "helper_readiness": readiness, "needs": needs, "os": fam, "ok": ok, "green": not red,
     }
 
@@ -1076,7 +1070,7 @@ def main(argv):
             if res.get("error") == "pack-not-found":
                 print(json.dumps(res, indent=1))
                 return 66
-            code = 66 if res.get("locked") else 0 if res["green"] else 1
+            code = 0 if res["green"] else 1
             if "--text" in rest:
                 print(text_report(res))
                 return code

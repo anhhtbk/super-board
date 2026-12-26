@@ -44,7 +44,6 @@ class GateCase(ForgeCase):
         self.sleeps = self.temp / 'sleeps'
         (self.bin / 'sleep').write_text(f'#!/bin/sh\n[ -d "{self.lock}" ] && echo "$1 locked" >> "{self.sleeps}" || echo "$1 free" >> "{self.sleeps}"\n')
         (self.bin / 'sleep').chmod(0o755)
-        self.env['SB_UNFINISHED_GITLAB'] = '1'
         self.settings()
 
     def git(self, *args):
@@ -104,11 +103,6 @@ class Merging(GateCase):
     def test_a_failed_pipeline_nobody_requires_does_not_matter(self):
         self.has(pipeline='failed')
         self.assertExit(0, self.gate())
-
-    def test_a_board_that_is_still_locked(self):
-        self.has()
-        self.env.pop('SB_UNFINISHED_GITLAB')
-        self.refuses(66, 'not fully supported yet')
 
 
 class CannotMerge(GateCase):

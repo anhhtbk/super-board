@@ -72,6 +72,7 @@ if subprocess.run([sys.executable, str(readiness), '--config', str(config_path)]
 os.chdir(root)
 resolver_path = launcher.with_name('super-board-skills-ready.py')
 try:
+    sys.dont_write_bytecode = True  # a run needs a clean tree
     spec = importlib.util.spec_from_file_location('skills_ready', resolver_path)
     resolver = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(resolver)

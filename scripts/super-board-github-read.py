@@ -385,6 +385,7 @@ def gitlab_board():
     path = Path(__file__).resolve().with_name('super-board-forge.py')
     if not path.is_file():
         return False
+    sys.dont_write_bytecode = True  # a run needs a clean tree
     spec = importlib.util.spec_from_file_location('super_board_forge', path)
     forge = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(forge)

@@ -219,7 +219,7 @@ Still eight steps; step 2 is titled "GitLab". The GitHub flow does not change.
 
 No project yet: create a private one, use an existing one, or do it later. Ask for the namespace, personal by default; never create a group. Ask here whether to use a bot.
 
-**Step 3, board.** Run `board setup` without asking. It makes the column labels, `dropped`, the routing labels `feature`, `bug` and `qa`, and the board. It creates only what is missing and changes or deletes nothing of the user's. Look for the board `super-board` before creating it, because GitLab allows two with the same name; a duplicate label returns 409. Existing open issues are not added; print how many there are and point to the issue source in step 7.
+**Step 3, board.** Run `board setup` without asking. It makes the column labels, `dropped`, the routing labels `feature`, `bug` and `qa`, the labels a lane puts on a card (`needs-you`, `loop:in-build`, `loop:in-qa`, `loop:in-review`), and the board. It creates only what is missing and changes or deletes nothing of the user's. Look for the board `super-board` before creating it, because GitLab allows two with the same name; a duplicate label returns 409. Existing open issues are not added; print how many there are and point to the issue source in step 7.
 
 **Step 4, merge settings,** after the target branch is chosen:
 

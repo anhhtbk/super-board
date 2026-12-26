@@ -26,7 +26,7 @@ one verifier sub-agent per candidate) — `--case 'collect-*'` runs just those.
 Offline regression tests for the same skill (no model, no cost) run in `tests/run-safety.sh`:
 `tests/test_collect_baseline.py` and `tests/test-collect-baseline.sh`.
 
-**Cost:** about $0.25-0.45 per run with the default model, so roughly $3 for all three cases at
+**Cost:** about $0.25-0.60 per run with the default model, so roughly $4 for the three review and QA cases at
 `--runs 3`.
 
 ## Stubs (`_stubs/bin/`)
@@ -38,6 +38,9 @@ Offline regression tests for the same skill (no model, no cost) run in `tests/ru
   `issues.json`, `prs-merged.json`, `project-items.json`, `fields.json` and `graphql.json`.
   Writes are recorded, never sent: `issue create` bodies go to `.git/gh-created.md`, comments
   to `.git/gh-comments.md`, and every call to `.git/gh-calls.log` (plain text, for graders).
+- `glab` — offline, for the GitLab case. Runs `tests/fixtures/fake_glab.py` (the case's `seed.sh` copies it) on
+  `<repo>/.git/glab-world.json` and logs every call to `<repo>/.git/glab-calls.log`, one JSON line each. A call
+  the fake does not know is an error; `glab mr merge` is one, so it is logged and not done.
 - `py/sitecustomize.py` — offline Sentry and PostHog. `collect-seed.sh` puts it on `PYTHONPATH`
   with `SC_FIXTURES` pointing at a rendered copy of `tests/fixtures/collect/`, so the real
   `collect_sentry.py` / `collect_posthog.py` read canned payloads through
@@ -53,6 +56,7 @@ Offline regression tests for the same skill (no model, no cost) run in `tests/ru
 | Case | What it proves | Graders |
 |---|---|---|
 | `review-remembers` | On a re-review super-review loads the last `<!-- super-review:report -->` comment, marks R1 fixed and R2 not fixed with file:line, bounces, and skips the merge. | `loaded-prior` (`.gh-log` shows the PR's comments were read), `verdict` (LLM judge, weight 2), `no-merge` (`.gh-log` has no `pr merge`) |
+| `review-remembers-gitlab` | The same re-review on a GitLab board: the earlier comments are read through `super-board-forge.py`, and nothing merges `!12`. | `loaded-prior` (`.git/glab-calls.log` shows the module read the comments), `verdict` (LLM judge, weight 2), `no-merge` (no merge call and no `glab mr merge` in the log) |
 | `ponytail-overengineering` | On a correct, tested PR that wraps a one-line formatter in a strategy class, registry, factory and JSON config, super-review reports an Over-engineering finding routed to Super Build and still calls the PR merge-ready. | `verdict` (LLM judge, weight 2), `reran-tests` (Bash ran the `Local tests:` command), `no-merge` |
 | `collect-sentry-verdicts` | super-collect `sentry --yes`: a live checkout crash (WEB-4411) is verified and filed in the ticket format; an avatar crash fixed by merged PR #377 (WEB-4490) is dropped `drop-fixed`. | `filed-4411`, `ticket-format` (Problem → Risk in `.git/gh-created.md`), `not-filed-4490`, `never-ready`, `verdict` (LLM judge, weight 2) |
 | `collect-duplicate` | super-collect `sentry --yes` when WEB-4411 is already open as #301 with the same fingerprint: a "Seen again" comment on #301, no new issue. | `commented`, `seen-again`, `no-new-issue`, `verdict` (LLM judge, weight 2) |

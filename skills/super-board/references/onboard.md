@@ -389,8 +389,7 @@ Write it atomically (temp file + rename) after every answer. A halt never loses 
    └─ Delete onboard-staged/; keep the answers file (re-runs use it).
 
 DONE — run `python3 $SB/super-board-verification-ready.py --config <saved config>`;
-      exit 9 reports setup incomplete (repair checks before run; do not reinstall/rebase);
-      exit 66: this forge is not supported yet, say so and stop.
+      exit 9 reports setup incomplete (repair checks before run; do not reinstall/rebase).
       Then self-check, then the ONE place that names the next command:
       ⏺ Bash(self-check)  ⎿  all good
       ⏺ 🎉 Onboard complete.

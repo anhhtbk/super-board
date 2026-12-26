@@ -26,6 +26,7 @@ import subprocess
 import sys
 import time
 
+sys.dont_write_bytecode = True  # a run needs a clean tree
 spec = importlib.util.spec_from_file_location('forge', Path(__file__).with_name('super-board-forge.py'))
 forge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(forge)

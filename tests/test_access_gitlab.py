@@ -169,7 +169,7 @@ class Access(AccessCase):
         self.config('lab', repo={'remote': 'https://github.com/acme/app'})
         for flags in ((), ('--access',)):
             self.assertExit(64, self.forge('board', 'inspect', *flags), '--columns')
-        self.assertExit(66, self.forge('auth', 'bot'), 'not fully supported')
+        self.assertExit(66, self.forge('auth', 'bot'), 'not available on GitHub')
         self.assertEqual(self.calls(), [])
 
 
@@ -375,7 +375,6 @@ class Run(AccessCase):
         wave = self.root / '.claude/super-board/inflight/workflow-wave.lock'
         wave.parent.mkdir(exist_ok=True)
         wave.write_text('SLUG=lab')
-        self.env['SB_UNFINISHED_GITLAB'] = '1'
         return self.run_cmd('bash', ROOT / 'scripts/super-board-run.sh', 'lab')
 
     def test_a_board_with_a_problem_does_not_start(self):

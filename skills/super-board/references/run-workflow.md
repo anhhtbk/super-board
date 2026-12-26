@@ -88,8 +88,7 @@ Run the same preconditions as `run.md` §Preconditions, minus PID checks:
 1. Config exists and validates against `config-schema.json`. Run
    `python3 .claude/bin/super-board-verification-ready.py --config <config>`; exit 9
    stops before dispatch until the owning project's verification commands are configured.
-   Preserve work; repair setup and restart explicitly, never bounce to Build. Exit 66: the
-   config's forge is not supported yet; stop and dispatch nothing. On a GitLab board, then run
+   Preserve work; repair setup and restart explicitly, never bounce to Build. On a GitLab board, then run
    `.claude/bin/super-board-forge.py board inspect --config <config>`: exit 66 → show each problem with
    its fix, stop and dispatch nothing; exit 0 → show its `warnings`.
 2. Production-merge guard: refuse `base_branch: main` + `human_approves_merge:
@@ -140,7 +139,7 @@ Repeat until a done condition or halt gate fires:
 1. **Rate guard** — `.claude/bin/super-board-forge.py run guard 200`: when the quota is nearly
    gone it waits for the reset (same threshold as run.md). A call that fails on the limit
    outranks its reading. What still works while the quota is dry: `forge/github.md` →
-   "The hourly budget".
+   "The hourly budget". GitLab has no quota to read ahead, so there it only checks for a halt.
    **Usage guard** (Claude waves only; skip for `--codex`, explicit or host-switched) — `bash .claude/bin/super-board-usage.sh check --config <config-path>`
    (Claude 5-hour and weekly plan usage; threshold `usage_pause_pct`, default 95):
    - exit 0 → launch.

@@ -601,7 +601,7 @@ def main(argv):
     given = json.loads(path.read_text(encoding='utf-8'))
     state, kept = log_in(given), {name: given[name] for name in ('me', 'tokens') if name in given}
     text = sys.stdin.read() if '--input' in argv else ''
-    env = {name: value for name, value in os.environ.items() if name.startswith(('GITLAB_', 'GLAB_', 'GL_')) or name.endswith('_TOKEN')}
+    env = {name: value for name, value in os.environ.items() if name.startswith(('GITLAB_', 'GLAB_', 'GL_')) or name == 'OAUTH_TOKEN'}
     with open(os.environ['FAKE_GLAB_LOG'], 'a', encoding='utf-8') as log:
         log.write(json.dumps([*argv, {'stdin': text, 'env': env}]) + '\n')
     if argv[:2] != ['api', '--include']:

@@ -101,7 +101,7 @@ T="$WORK/t8"; mkdir -p "$T"; printf '# Rules\n- pnpm\n' > "$T/CLAUDE.md"; : > "$
 out=$(bash "$GET" --target "$T" 2>&1) || fail "grouped-output install failed: $out"
 order=$(printf '%s\n' "$out" | grep -oE '^(🧩|🔍|📦|🔧|🧠|🔒|🎉|👉)' | tr -d '\n')
 [ "$order" = "🧩🔍📦🔧🧠🔒🎉👉" ] || fail "groups out of order ($order): $out"
-printf '%s\n' "$out" | grep -q '^   ✓ curl · tar · python3 · gh · jq · node$' || fail "checks line wrong: $out"
+printf '%s\n' "$out" | grep -q '^   ✓ curl · tar · python3 · gh · \(glab · \)\?jq · node$' || fail "checks line wrong: $out"
 printf '%s\n' "$out" | grep -q '^   🛡️  6 guard hooks → .claude/settings.json (new file)$' || fail "guard line wrong: $out"
 printf '%s\n' "$out" | grep -q '^   ! CLAUDE.md holds its own rules — onboard offers a merge$' || fail "CLAUDE.md hint missing: $out"
 printf '%s\n' "$out" | grep -q '^🧠 helper skills: installed$' || fail "helper line wrong: $out"
@@ -119,4 +119,20 @@ printf '%s\n' "$out" | grep -q '✗ node' || fail "missing node should be marked
 printf '%s\n' "$out" | grep -q '^🧠 helper skills: skipped — 🔍 Checks will fix this$' || fail "helper line should defer to Checks: $out"
 printf '%s\n' "$out" | grep -q '^🔒 security-audit: skipped — 🔍 Checks will fix this$' || fail "security-audit line should defer to Checks: $out"
 
-echo "PASS: test-get.sh (10 cases)"
+# 10 — the board's CLI: gh or glab is enough, only neither is marked ✗, and nothing stops. The tools
+#      are the ones above plus npx and node, so a glab of this machine does not show up.
+printf '#!/bin/sh\nexit 0\n' > "$NOBIN/node"; chmod +x "$NOBIN/node"; ln -s "$WORK/bin/npx" "$NOBIN/npx"
+clis() { # clis <the ones there> <the checks line>
+  rm -f "$NOBIN/gh" "$NOBIN/glab"
+  for t in $1; do ln -s "$WORK/bin/jq" "$NOBIN/$t"; done
+  T="$WORK/t10-${1// /-}"; mkdir -p "$T"
+  out=$(PATH="$NOBIN" bash "$GET" --target "$T" 2>&1) || fail "install with '${1:-neither}' failed: $out"
+  printf '%s\n' "$out" | grep -qxF "   $2" || fail "checks line with '${1:-neither}' wrong: $out"
+  [ -f "$T/.claude/skills/super-board/SKILL.md" ] || fail "install with '${1:-neither}' put nothing there"
+}
+clis gh "✓ curl · tar · python3 · gh · jq · node"
+clis glab "✓ curl · tar · python3 · glab · jq · node"
+clis "gh glab" "✓ curl · tar · python3 · gh · glab · jq · node"
+clis "" "✓ curl · tar · python3 · jq · node   ✗ gh/glab (🔍 Checks in onboard installs them)"
+
+echo "PASS: test-get.sh (11 cases)"

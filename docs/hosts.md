@@ -3,13 +3,13 @@
 super-board runs inside an agent host: the CLI whose session types `/super-board run`.
 `scripts/super-board-host.sh` (installed as `.claude/bin/super-board-host.sh`) names it.
 
-| Host value | Tested version | Start a run | Sign-in | Gaps |
+| Host value | Tested version | Start a run | Sign-in (a GitLab board: `glab auth login`) | Gaps |
 |---|---|---|---|---|
 | `claude` | Claude Code 2.1.302 | `/super-board run` (Workflow backend) | `claude` then `/login`; `gh auth login` | None. The reference host. |
 | `codex` | codex-cli 0.160.0 | `/super-board run` inside Codex runs as `--codex`; from Claude, `/super-board run --codex` | `codex login`; `gh auth login` | No Workflow tool, so every lane is headless `codex exec`. Review runs only with explicit `--codex` (a host-switched plain `run` counts). No Claude usage guard. |
 | `opencode` | OpenCode v2.0.22 | Not supported yet: the run halts with a host-selection request | `opencode auth login`; `gh auth login` | No OpenCode lane backend yet. `permission.external_directory: deny` is not enforced in v2.0.22 (`patch` still writes outside the repo), so OpenCode runs stay attended-only once a backend lands. |
 
-Every host also needs `gh`, `jq`, bash 3.2+ and Python 3.9+.
+Every host also needs the CLI of the board's [forge](forges.md) (`gh` or `glab`), `jq`, bash 3.2+ and Python 3.9+.
 
 ## How the host is picked
 

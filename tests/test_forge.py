@@ -3,6 +3,7 @@
 adapter's run and repo verbs. Offline: gh is a recording fake."""
 import json
 from pathlib import Path
+import shutil
 import sys
 import unittest
 
@@ -82,13 +83,10 @@ class WhichBoard(ForgeCase):
             self.assertExit(66, self.forge('repo', 'get', '--config', path), why)
         self.assertExit(66, self.forge('repo', 'get', '--config', self.root / 'none.json'), 'not found')
 
-    def test_gitlab_is_locked(self):
-        """No run starts on one before every part is there; the verbs themselves work, for tests."""
+    def test_a_gitlab_board_passes_the_check_before_a_run(self):
         path = self.config('lab', **GITLAB, verify_commands=['true'], repo={'path': str(self.root)})
         ready = ROOT / 'scripts/super-board-verification-ready.py'
-        self.assertExit(66, self.run_cmd('python3', ready, '--config', path), 'not fully supported yet')
-        self.assertExit(66, self.run_cmd('bash', ROOT / 'scripts/super-board-wave-plan.sh', '--config', path), 'not fully supported yet')
-        self.assertExit(66, self.run_cmd('python3', ROOT / 'scripts/super-board-setup.py', 'check', '--root', self.root), 'not fully supported yet')
+        self.assertExit(0, self.run_cmd('python3', ready, '--config', path))
         self.assertExit(0, self.forge('run', 'check'))
 
     def test_github_helpers_refuse_a_gitlab_board(self):
@@ -107,10 +105,21 @@ class Calling(ForgeCase):
         for args in ((), ('repo',), ('repo', 'delete'), ('--config', 'x', 'repo', 'get'), ('repo', '--fields', 'owner'),
                      ('repo', 'get', '--fields', 'owner,stars'), ('repo', 'get', '--field', 'owner'),
                      ('repo', 'get', 'extra'), ('run', 'halt'), ('run', 'check', '--best-effort'),
-                     ('run', 'check', '--fields', 'owner'), ('run', 'guard', 'many')):
+                     ('run', 'check', '--fields', 'owner'), ('run', 'guard', 'many'),
+                     ('repo', 'get', '--repo', '[object Object]'), ('repo', 'get', '--repo', 'app')):
             self.assertExit(64, self.forge(*args), '[forge]')
         self.assertEqual(self.calls(), [])
         self.assertFalse(self.halt.exists())
+
+    def test_calls_leave_no_bytecode_in_the_installed_folder(self):
+        installed = self.temp / 'bin-copy'
+        shutil.copytree(ROOT / 'scripts', installed, ignore=shutil.ignore_patterns('__pycache__'))
+        env = {key: value for key, value in self.env.items() if key != 'PYTHONDONTWRITEBYTECODE'}
+        for script, *args in (('super-board-forge.py', 'run', 'check'), ('super-board-status.py', '--help'),
+                              ('super-board-approval.py', '--help'), ('super-board-setup.py', '--help'),
+                              ('super-board-collect-state.py', '--help')):
+            self.run_cmd(sys.executable, installed / script, *args, env=env)
+            self.assertFalse((installed / '__pycache__').exists(), script)
 
     def test_python_callers_get_data_or_a_coded_error(self):
         code = ('import importlib.util, sys\n'
