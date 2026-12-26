@@ -19,7 +19,7 @@ DIFF = 'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -0,0 +1 @@\n+a\
 
 
 class GitHubWorld:
-    raw = 'https://github.com/acme/app/raw'
+    raw, notes = 'https://github.com/acme/app/raw', 'github.md'
     config = {'repo': {'path': '.', 'remote': 'https://github.com/acme/app'}, 'project': {'owner': 'acme', 'number': 7}}
     ref = '#12'
     card_id, column_ids = 'item5', {'field': 'F', 'options': {'Backlog': 'o1', 'Ready': 'o2'}}
@@ -73,7 +73,8 @@ class GitHubWorld:
             {'match': ['pulls/12', '--jq'], 'out': {'headRefOid': SHA, 'body': 'Closes #5'}},
             {'match': ['PATCH', 'pulls/12']}, {'match': ['pr comment 12']},
             {'match': ['reviewThreads(first:100'], 'out': one_page('reviewThreads', {
-                'id': 'T1', 'path': 'a.txt', 'line': 1, 'isResolved': False, 'comments': {'nodes': [note]}})},
+                'id': 'T1', 'path': 'a.txt', 'line': 1, 'startLine': None, 'diffSide': 'RIGHT', 'subjectType': 'LINE', 'isOutdated': False,
+                'isResolved': False, 'comments': {'nodes': [{**note, 'databaseId': 8, 'url': 'u8'}]}})},
             {'match': ['closingIssuesReferences'], 'out': one_page('closingIssuesReferences', {'number': 5, 'repository': {'nameWithOwner': 'Acme/App'}})},
             {'match': ['issues/5/comments'], 'out': [[comment]]},
             {'match': ['collaborators/ann/permission'], 'out': {'permission': 'write', 'user': {}}},
@@ -96,7 +97,18 @@ class GitHubWorld:
                         {'match': ['item-add'], 'out': 'item77\n'}, {'match': ['project view'], 'out': 'P\n'},
                         {'match': ['field-list'], 'out': {'fields': [{'id': 'F', 'name': 'Status', 'options': [
                             {'id': 'o1', 'name': 'Backlog'}, {'id': 'o2', 'name': 'Ready'}]}]}},
-                        *({'match': [words]} for words in ('issue comment', 'issue edit', 'item-edit', 'label create')))
+                        *({'match': [words]} for words in ('issue comment', 'issue edit', 'item-edit', 'label create')),
+                        {'match': ['pr create'], 'out': 'https://github.com/acme/app/pull/12\n'}, {'match': ['pr ready 12']},
+                        {'match': ['resolveReviewThread'], 'out': {'data': {}}},
+                        {'match': ['{id, url: .html_url}'], 'out': {'id': 9, 'url': 'https://github.com/acme/app/issues/77#issuecomment-9'}})
+
+    def writes_are_refused(self):
+        self.writes({'match': [' '], 'rc': 1, 'err': 'gh: Validation Failed (HTTP 422)'})
+
+    def logged_in(self, login):
+        self.case.rules({'match': ['auth status'], 'out': f'github.com\n  ✓ Logged in to github.com account other (keyring)\n  - Active account: false\n'
+                         f'\n  ✓ Logged in to github.com account {login} (keyring)\n  - Active account: true\n'} if login
+                        else {'match': ['auth status'], 'rc': 1, 'err': 'You are not logged into any GitHub hosts.'})
 
     def writes_are_lost(self):
         self.writes({'match': [' '], 'rc': 1, 'err': 'unexpected EOF'})
@@ -167,7 +179,9 @@ class Contract:
     def test_what_people_said_about_a_change(self):
         self.world.change()
         note = {'author': {'login': 'ann', 'bot': False}, 'body': 'why?'}
-        self.assertEqual(self.data('change', 'threads', '12'), [{'id': 'T1', 'path': 'a.txt', 'line': 1, 'resolved': False, 'comments': [note]}])
+        self.assertEqual(self.data('change', 'threads', '12'), [{
+            'id': 'T1', 'path': 'a.txt', 'line': 1, 'startLine': None, 'side': 'new', 'outdated': False, 'resolved': False,
+            'comments': [{**note, 'id': 8, 'url': 'u8'}]}])
         self.assertEqual(self.data('change', 'approval', '12'), {'headRefOid': SHA, 'state': 'OPEN', 'issues': [5]})
         comments = self.data('issue', 'comments', '5')
         self.assertEqual([(comment['id'], comment['body'], comment['user']['login']) for comment in comments], [(1, 'done', 'ann')])
@@ -281,12 +295,64 @@ exec {real} "$@"
         card = self.data('card', 'add', '77', '--url', issue['url'])
         self.assertEqual(list(card), ['id'])
         self.assertEqual(self.data('card', 'move', '77', 'Bug', 'Ready', 'Backlog', '--id', str(card['id'])), {'status': 'Ready'})
-        for command in (['issue', 'comment', '77', '--body', 'hi'], ['issue', 'comment', '77', '--body-file', 'b.md'],
+        for command in (['issue', 'comment', '77', '--body', 'hi'], ['issue', 'edit', '77', '--title', 'U', '--body-file', 'b.md'],
+                        ['issue', 'close', '77'], ['issue', 'close', '77', '--dropped'], ['change', 'ready', '12'], ['change', 'resolve', '12', 'T1'],
                         ['issue', 'label', '77', '--add', 'a', '--remove', 'b'], ['issue', 'release', '77', '--bot', 'robot'],
                         ['label', 'ensure', 'bug', '--color', 'D93F0B']):
             result = self.forge(*command)
             self.assertExit(0, result)
             self.assertEqual(result.stdout, '')
+
+    def test_a_comment_from_a_file_can_be_edited_later(self):
+        self.world.writes()
+        (self.root / 'b.md').write_text('hi', encoding='utf-8')
+        for noun in ('issue', 'change'):
+            made = self.data(noun, 'comment', '12', '--body-file', 'b.md')
+            self.assertEqual(set(made), {'id', 'url'})
+            for name in (str(made['id']), made['url']):
+                self.assertEqual(self.data(noun, 'comment', '12', '--body-file', 'b.md', '--edit', name), made)
+        self.assertExit(64, self.forge('issue', 'comment', '12', '--body', 'x', '--edit', 'mine'))
+
+    def test_a_change_is_opened_and_annotated(self):
+        self.world.writes()
+        (self.root / 'b.md').write_text('hi', encoding='utf-8')
+        made = self.data('change', 'create', '--draft', '--title', 'T', '--body-file', 'b.md', '--label', 'bug')
+        self.assertEqual((made['number'], made['ref']), (12, self.world.ref))
+        self.assertIn('url', made)
+        for place in ([], ['--line', '4'], ['--line', '4', '--start-line', '2', '--side', 'old']):
+            self.assertEqual(set(self.data('change', 'note', '12', '--path', 'a.txt', '--sha', SHA, '--body-file', 'b.md', *place)), {'id', 'url'})
+        self.assertEqual(set(self.data('change', 'note', '12', '--edit', '9', '--body-file', 'b.md')), {'id', 'url'})
+        self.calls()
+        for wrong in (['--path', 'a.txt'], ['--path', 'a.txt', '--sha', 'abc'], ['--path', 'a.txt', '--sha', SHA, '--start-line', '2']):
+            self.assertExit(64, self.forge('change', 'note', '12', '--body-file', 'b.md', *wrong))
+        self.assertExit(64, self.forge('change', 'note', '12', '--path', 'a.txt', '--sha', SHA, '--body-file', 'missing.md'))
+        self.assertEqual(self.calls(), [])
+
+    def test_a_refused_write_is_69_and_does_not_halt(self):
+        self.world.writes_are_refused()
+        self.assertExit(69, self.forge('change', 'create', '--title', 'T', '--body-file', 'b.md'))
+        self.assertExit(69, self.forge('change', 'ready', '12'))
+        self.assertFalse(self.halt.exists())
+
+    def test_who_is_logged_in(self):
+        self.world.logged_in('robot')
+        self.assertEqual(self.data('auth', 'status'), {'login': 'robot'})
+        self.world.logged_in(None)
+        self.assertExit(66, self.forge('auth', 'status'))
+        self.assertFalse(self.halt.exists())
+
+    def test_what_a_lane_is_told(self):
+        config = self.config('app', **self.world.config)
+        for lane in ('classify', 'preflight', 'build', 'qa', 'review'):
+            said = self.data_text('help', '--lane', lane, '--config', str(config))
+            self.assertIn(f'Write a PR as {self.world.ref} ', said)
+            self.assertIn(f'super-board-forge.py <verb> <arguments> --config {config}', said)
+            self.assertIn(f'references/forge/{self.world.notes}', said)
+            self.assertNotIn('change merge ', said)
+            for code in ('  64 ', '  3 ', '  69 ', '  79 '):
+                self.assertIn(code, said)
+        self.assertEqual(self.calls(), [])
+        self.assertExit(64, self.forge('help', '--lane', 'cook'))
 
     def test_a_column_the_board_does_not_have_is_3(self):
         self.world.writes()

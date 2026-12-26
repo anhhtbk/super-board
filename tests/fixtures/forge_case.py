@@ -48,6 +48,11 @@ class ForgeCase(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
+    def data_text(self, *args, **options):
+        result = self.forge(*args, **options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
     def rules(self, *rules):
         self.rules_file.write_text(json.dumps(rules), encoding='utf-8')
 

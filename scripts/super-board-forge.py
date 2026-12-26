@@ -14,30 +14,43 @@ Verbs
   board inspect --title <t>   the board with this title, for a --config of its own; null on a
                               forge without board titles. --owner <o>: whose boards to search
   card list                   every card with its column; --item-list: see below
+  card status <n>             the column of one card; 3 when it is not on the board
   card add <n>                put an issue on the board; prints the card's id. --url: the issue's
   card move <n> <column>...   move a card. With --id <card id>: into the first of these columns
                               the board has; --ids: the ids of board inspect --columns, plus
                               "project" from board inspect --id
   issue get <n>               one issue
-  issue list                  by --state open|closed|all, --limit n (default 100).
+  issue list                  by --state open|closed|all, --label <l>, --limit n (default 100).
                               With comments: every open issue and its last 8 comments
   issue history               every issue ever filed: number, state, body
   issue create                --title, --body-file, --label (repeat it); prints number and url
-  issue comment <n>           --body or --body-file
+  issue edit <n>              --title and --body-file: replace the title, the body, or both
+  issue comment <n>           --body or --body-file; a file prints the comment's id and url.
+                              --edit <id or url>: replace that comment
   issue label <n>             --add <label> and --remove <label> (repeat them)
   issue claim <n>             take the card for the bot and check nobody else did; 11 when lost.
                               --no-read-back: skip the check. --bot: default is the config's bot
   issue release <n>           remove the bot's claim. No bot: claim and release do nothing
+  issue close <n>             done; --dropped: it will not be done
   label ensure <name>         create a label; --color
   issue comments <n>          every comment, with who wrote it and when
   change get <n>              one change
   change list                 by --state open|merged|closed|all, --limit n (default 100).
-                              --head-prefix: the numbers of the open changes on such branches
+                              --head-prefix: the numbers of the open changes on such branches.
+                              --search <words>: only changes that match
   change diff <n>             the full diff, checked against --meta <file>: the output of
                               change get --fields labels,files,additions,deletions,changedFiles,body
+  change create               --title, --body-file; --draft, --base, --head, --label (repeat it).
+                              Push the branch first. Prints number, ref and url
+  change ready <n>            take it out of draft
   change body <n>             the body and the head it belongs to; --body-file writes it
-  change comment <n>          --body or --body-file
-  change threads <n>          the review threads and whether they are resolved
+  change comment <n>          --body or --body-file; a file prints the comment's id and url.
+                              --edit <id or url>: replace that comment
+  change note <n>             a note on one changed file: --path, --sha <full head>, --body-file.
+                              On lines of it: --line, --start-line, --side new|old (default new).
+                              --edit <id>: replace the text of a note
+  change threads <n>          the notes and review threads: where, who, ids, whether resolved
+  change resolve <n> <thread> resolve one thread, by its id in change threads
   change approval <n>         head, state and linked issues, read in one piece
   change mergeable <n>        would the forge accept a merge, and why not; null when only
                               trying tells
@@ -49,6 +62,8 @@ Verbs
   repo get                    the repo this board uses; --live asks the forge itself
   repo raw-url <path>...      image URLs pinned to the commit --sha, one per line. Offline
   user permission <user>      what this user may do in the repo
+  auth status                 who the forge CLI is logged in as; 66 when it is not
+  help --lane <lane>          what a lane agent must know about this board's forge
   run check                   exit 79 when the run is halted
   run halt <reason>           write the halt file (always exits 79)
   run resume                  clear it after the check its reason needs
@@ -72,6 +87,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -270,35 +286,66 @@ def pick(kind, fields, data):
     return {name: data.get(name) for name in fields}
 
 
+def comment_id(text):
+    """An id, or the url of a comment, which ends in it."""
+    found = re.fullmatch(r'(?:https?://\S*\D)?([0-9]+)', text)
+    if not found:
+        raise argparse.ArgumentTypeError(f'{text!r} is not the id or the url of a comment')
+    return int(found[1])
+
+
 NUMBER = (('number',), {'type': positive})
 BOT = (('--bot',), {})
 LIMIT = (('--limit',), {'type': positive, 'default': 100})
-BODY = [(('--body',), {}), (('--body-file',), {})]
+EDIT = (('--edit',), {'type': comment_id})
+BODY = [(('--body',), {}), (('--body-file',), {}), EDIT]
+LABELS = (('--label',), {'action': 'append', 'default': []})
+DRAFT = [(('--title',), {'required': True}), (('--body-file',), {'required': True}), LABELS]
+
+# What each kind of agent calls itself; `help --lane` prints the usage of these.
+EVERY_LANE = ('run check', 'run guard', 'run quota', 'issue get', 'issue comments', 'issue comment', 'issue label')
+WORKER = (*EVERY_LANE, 'card status', 'card move', 'card list', 'change get', 'change list', 'change diff', 'change comment',
+          'change threads', 'change resolve', 'change note', 'change push', 'repo raw-url', 'auth status')
+LANES = {
+    'classify': EVERY_LANE,
+    'preflight': (*EVERY_LANE, 'card status', 'card move', 'change get', 'change list', 'change diff'),
+    'build': (*WORKER, 'change create'),
+    'qa': (*WORKER, 'change create', 'issue list'),
+    'review': (*WORKER, 'change ready', 'issue close'),
+}
 
 # verb: (object whose fields it returns or None, takes --best-effort, arguments)
 VERBS = {
     'board inspect': (None, True, [(('--columns',), {'action': 'store_true'}), (('--id',), {'action': 'store_true'}), (('--title',), {}), (('--owner',), {})]),
     'card list': ('card', True, [(('--item-list',), {'action': 'store_true'})]),
+    'card status': (None, True, [NUMBER]),
     'card add': (None, True, [NUMBER, (('--url',), {})]),
     'card move': (None, True, [NUMBER, (('columns',), {'nargs': '+'}), (('--id',), {}), (('--ids',), {'type': json.loads, 'default': {}})]),
     'issue get': ('issue', True, [NUMBER]),
-    'issue list': ('issue', True, [(('--state',), {'choices': ('open', 'closed', 'all'), 'default': 'open'}), LIMIT]),
+    'issue list': ('issue', True, [(('--state',), {'choices': ('open', 'closed', 'all'), 'default': 'open'}), LIMIT, (('--label',), {})]),
     'issue history': ('issue', True, []),
-    'issue create': (None, True, [(('--title',), {'required': True}), (('--body-file',), {'required': True}),
-                                  (('--label',), {'action': 'append', 'default': []})]),
+    'issue create': (None, True, DRAFT),
+    'issue edit': (None, True, [NUMBER, (('--title',), {}), (('--body-file',), {})]),
     'issue comments': (None, True, [NUMBER]),
     'issue comment': (None, True, [NUMBER, *BODY]),
     'issue label': (None, True, [NUMBER, (('--add',), {'action': 'append', 'default': []}), (('--remove',), {'action': 'append', 'default': []})]),
     'issue claim': (None, True, [NUMBER, BOT, (('--no-read-back',), {'action': 'store_true'})]),
     'issue release': (None, True, [NUMBER, BOT]),
+    'issue close': (None, True, [NUMBER, (('--dropped',), {'action': 'store_true'})]),
     'label ensure': (None, True, [(('name',), {}), (('--color',), {'required': True})]),
     'change list': ('change', True, [(('--state',), {'choices': ('open', 'merged', 'closed', 'all'), 'default': 'open'}), LIMIT,
-                                       (('--head-prefix',), {})]),
+                                       (('--head-prefix',), {}), (('--search',), {})]),
     'change get': ('change', True, [NUMBER]),
     'change diff': (None, True, [NUMBER, (('--meta',), {})]),
+    'change create': (None, True, [*DRAFT, (('--draft',), {'action': 'store_true'}), (('--base',), {}), (('--head',), {})]),
+    'change ready': (None, True, [NUMBER]),
     'change body': (None, True, [NUMBER, (('--body-file',), {})]),
     'change comment': (None, True, [NUMBER, *BODY]),
+    'change note': (None, True, [NUMBER, (('--path',), {}), (('--sha',), {'type': full_sha}), (('--line',), {'type': positive}),
+                                 (('--start-line',), {'type': positive}), (('--side',), {'choices': ('new', 'old'), 'default': 'new'}),
+                                 (('--body-file',), {'required': True}), EDIT]),
     'change threads': (None, True, [NUMBER]),
+    'change resolve': (None, True, [NUMBER, (('thread',), {})]),
     'change approval': (None, False, [NUMBER]),
     'change mergeable': (None, True, [NUMBER]),
     'change merge': (None, False, [NUMBER, (('--sha',), {'required': True, 'type': full_sha}), (('--subject',), {}), (('--body-file',), {})]),
@@ -308,6 +355,8 @@ VERBS = {
     'repo raw-url': (None, True, [(('--sha',), {'required': True}), (('paths',), {'nargs': '+'})]),
     'user permission': (None, True, [(('login',), {})]),
     'repo get': ('repo', True, [(('--live',), {'action': 'store_true'})]),
+    'auth status': (None, True, []),
+    'help --lane': (None, False, [(('lane',), {'choices': tuple(LANES)})]),
     'run check': (None, False, []),
     'run halt': (None, False, [(('reason',), {})]),
     'run resume': (None, False, [(('--kind',), {}), (('--meta',), {}), (('replacement',), {'nargs': '*'})]),
@@ -350,6 +399,33 @@ def parse(argv):
     return name, kind, args
 
 
+def usage(verb):
+    """This verb's lines of the text at the top of this file."""
+    found = re.search(rf'^  {re.escape(verb)}(?: .*)?\n(?: {{10,}}.*\n)*', __doc__, re.M)
+    return found[0]
+
+
+def lane_help(lane, forge, config):
+    """The one source for what the prompts of super-board-wave.js and super-board-lane.sh say about a forge."""
+    flag = f' --config {shlex.quote(os.path.abspath(config))}' if config else ''
+    return f'''This board is on {forge.name}. Write a PR as {forge.example_ref} (the `ref` field); issues are #N everywhere.
+{forge.name} details, read them when you need one: .claude/skills/super-board/references/forge/{forge.notes}
+
+Every call to the forge, from the project root, never {forge.cli} itself:
+  .claude/bin/super-board-forge.py <verb> <arguments>{flag}
+The verb comes first. Output is JSON; --fields a,b picks fields (issue: {' '.join(FIELDS['issue'])};
+change: {' '.join(FIELDS['change'])}).
+
+Verbs of the {lane} lane
+{''.join(usage(verb) for verb in LANES[lane])}
+Exit codes
+  64  the call was wrong and nothing was sent: fix the call and go on
+  3   not found: that issue, PR, column or card does not exist; handle it for this card
+  69  the forge refused: handle it for this card, do not send a write again
+  79  halted: stop, make no more forge calls, keep claims, worktree, card and approval
+'''
+
+
 def call(*argv):
     """Run one verb and return its data. Raises ForgeError. For Python callers."""
     name, kind, args = parse(list(argv))
@@ -358,6 +434,8 @@ def call(*argv):
     named = args.repo or name.startswith('run ') or getattr(args, 'live', False) or getattr(args, 'title', None)
     if board.config.get('ambiguous') and not named:
         raise ForgeError(CONFIG, board.config['ambiguous'])
+    if name == 'help --lane':
+        return lane_help(args.lane, adapter(board), args.config)
     data = getattr(adapter(board), re.sub('[ -]', '_', name))(args)
     return pick(kind, args.fields, data) if kind else data
 

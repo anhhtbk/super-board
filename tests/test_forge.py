@@ -166,6 +166,46 @@ class GitHubRun(ForgeCase):
         self.assertExit(0, self.forge('run', 'resume', '--kind', 'scalar', '--', 'repo', 'view', 'acme/app', '--jq', '.owner.login'))
         self.assertFalse(self.halt.exists())
 
+    def test_what_agents_send(self):
+        """The commands behind the verbs only prose calls. REST where it can do the job: it spends no GraphQL points."""
+        (self.root / 'b.md').write_text('hi', encoding='utf-8')
+        rest = {'match': ['{id, url: .html_url}'], 'out': {'id': 9, 'url': 'u'}}
+        shape = ['--input', '-', '--jq', '{id, url: .html_url}']
+        head = 'a' * 40
+
+        def sends(command, *arguments, stdin=None, out=None):
+            self.rules(rest, {'match': [], 'out': out or ''})
+            self.assertExit(0, self.forge(*command.split(), *arguments))
+            [call] = self.calls()
+            if stdin is not None:
+                self.assertEqual(json.loads(call.pop()['stdin']), stdin)
+            return call
+
+        self.assertEqual(sends('change create --draft --base dev --head b --title', 'T', '--body-file', 'b.md', '--label', 'a', '--label', 'b',
+                               out='https://github.com/acme/app/pull/3\n'),
+                         ['pr', 'create', '--draft', '--base', 'dev', '--head', 'b', '--title', 'T', '--body-file', 'b.md', '--label', 'a', '--label', 'b'])
+        self.assertEqual(sends('change ready 3'), ['pr', 'ready', '3'])
+        self.assertEqual(sends('change resolve 3 T1')[-2:], ['-F', 'threadId=T1'])
+        self.assertEqual(sends('issue edit 3 --title', 'T', '--body-file', 'b.md'), ['issue', 'edit', '3', '--title', 'T', '--body-file', 'b.md'])
+        self.assertEqual(sends('issue close 3', stdin={'state': 'closed', 'state_reason': 'completed'}),
+                         ['api', '-X', 'PATCH', 'repos/{owner}/{repo}/issues/3', *shape])
+        sends('issue close 3 --dropped', stdin={'state': 'closed', 'state_reason': 'not_planned'})
+        for noun in ('issue', 'change'):
+            self.assertEqual(sends(f'{noun} comment 3 --body-file b.md', stdin={'body': 'hi'}),
+                             ['api', '-X', 'POST', 'repos/{owner}/{repo}/issues/3/comments', *shape])
+            self.assertEqual(sends(f'{noun} comment 3 --body-file b.md --edit https://github.com/acme/app/pull/3#issuecomment-77', stdin={'body': 'hi'}),
+                             ['api', '-X', 'PATCH', 'repos/{owner}/{repo}/issues/comments/77', *shape])
+        note = f'change note 3 --path a.txt --sha {head} --body-file b.md'
+        self.assertEqual(sends(note, stdin={'body': 'hi', 'path': 'a.txt', 'commit_id': head, 'subject_type': 'file'}),
+                         ['api', '-X', 'POST', 'repos/{owner}/{repo}/pulls/3/comments', *shape])
+        sends(note + ' --line 4 --start-line 2 --side old', stdin={'body': 'hi', 'path': 'a.txt', 'commit_id': head, 'line': 4, 'side': 'LEFT',
+                                                                    'start_line': 2, 'start_side': 'LEFT'})
+        self.assertEqual(sends('change note 3 --edit 77 --body-file b.md', stdin={'body': 'hi'}),
+                         ['api', '-X', 'PATCH', 'repos/{owner}/{repo}/pulls/comments/77', *shape])
+        self.assertEqual(sends('issue list --label bug --fields number', out='[]')[-4:], ['--label', 'bug', '--json', 'number'])
+        self.assertEqual(sends('change list --state merged --search', 'slow in:title', '--fields', 'number', out='[]')[-4:],
+                         ['--search', 'slow in:title', '--json', 'number'])
+
 
 if __name__ == '__main__':
     unittest.main()

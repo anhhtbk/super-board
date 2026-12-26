@@ -106,8 +106,11 @@ THREADS_QUERY = """
 query($owner:String!,$repo:String!,$pr:Int!,$endCursor:String){
   repository(owner:$owner,name:$repo){ pullRequest(number:$pr){
     reviewThreads(first:100,after:$endCursor){ pageInfo{ hasNextPage endCursor }
-      nodes{ id path line isResolved comments(first:100){ nodes{ author{ login __typename } body } } } } } }
+      nodes{ id path line startLine diffSide subjectType isOutdated isResolved
+        comments(first:100){ nodes{ databaseId url author{ login __typename } body } } } } } }
 }"""
+
+RESOLVE_QUERY = 'mutation($threadId:ID!){resolveReviewThread(input:{threadId:$threadId}){thread{isResolved}}}'
 
 HISTORY_QUERY = """
 query($q: String!, $cursor: String) {
@@ -150,7 +153,13 @@ def note(node, **extra):
 NOT_FOUND = re.compile(r'Could not resolve to an? (?:Issue|PullRequest|issue or pull request)', re.I)
 
 
+# GitHub answered, and the answer was no: nothing was written.
+REFUSED = re.compile(r'HTTP 4\d\d|already exists|No commits between|must first push|Could not resolve to a', re.I)
+
+
 class Adapter:
+    name, cli, example_ref, notes = 'GitHub', 'gh', '#12', 'github.md'
+
     def __init__(self, board, forge):
         self.board, self.forge = board, forge
         self.reader = forge.load('super-board-github-read.py')
@@ -219,16 +228,50 @@ class Adapter:
         if not self.board.best_effort:
             self.run_check(None)
 
-    def write(self, args, unknown, data=None):
-        """A write whose failure leaves GitHub in an unknown state: never sent twice, it halts the run."""
+    def write(self, args, unknown, data=None, refused=None):
+        """A write whose failure leaves GitHub in an unknown state: never sent twice, it halts the run.
+        `refused`: what gh says when nothing was written, which is 69 and no halt."""
         self.check()
         text, problem = self.send(args, data)
         if problem is None:
             return text
-        if self.board.best_effort:
+        if self.board.best_effort or refused and refused.search(problem):
             self.fail(self.forge.REFUSED, problem)
         print(problem, file=sys.stderr)
         self.halt(unknown)
+
+    def rest(self, path):
+        """A path in this repo. gh fills {owner}/{repo} from GH_REPO, else from the checkout."""
+        if self.board.repo_override:
+            os.environ['GH_REPO'] = self.board.repo_override
+        return f'repos/{{owner}}/{{repo}}/{path}'
+
+    def text_of(self, path):
+        try:
+            return Path(path).read_text(encoding='utf-8')
+        except (OSError, ValueError) as error:
+            self.fail(self.forge.USAGE, f'cannot read --body-file: {error}')
+
+    def write_json(self, method, path, data, unknown):
+        """One REST write; returns what was made as {id, url}."""
+        made = self.write(['api', '-X', method, self.rest(path), '--input', '-', '--jq', '{id, url: .html_url}'],
+                          unknown, json.dumps(data, ensure_ascii=False), REFUSED)
+        return json.loads(made)
+
+    def auth_status(self, args):
+        """Who gh works as. Not a required read: no halt file for a login that is missing."""
+        try:
+            result = subprocess.run(['gh', 'auth', 'status', '--hostname', 'github.com'], stdin=subprocess.DEVNULL,
+                                    capture_output=True, text=True, errors='replace', timeout=30)
+        except (OSError, subprocess.SubprocessError) as error:
+            self.fail(self.forge.CONFIG, f'gh could not run: {error}')
+        said = result.stdout + result.stderr
+        # One block per account; only one is the active one.
+        blocks = re.findall(r'Logged in to \S+ (?:account|as) (\S+)(.*?)(?=Logged in to |\Z)', said, re.S)
+        active = [login for login, rest in blocks if 'Active account: false' not in rest]
+        if result.returncode or not active:
+            self.fail(self.forge.CONFIG, said.strip() or 'gh is not logged in')
+        return {'login': active[0]}
 
     # ── repo ────────────────────────────────────────────────────────────
     def repo_get(self, args):
@@ -314,6 +357,9 @@ class Adapter:
         self.card_script('--repo', self.board.repo(), 'move', str(args.number), args.columns[0])
         return {'status': args.columns[0]}
 
+    def card_status(self, args):
+        return {'status': self.card_script('--repo', self.board.repo(), 'status', str(args.number)).decode().strip()}
+
     def card_script(self, *arguments):
         """super-board-card.sh keeps the cached ids and the cheap board read."""
         owner, number = self.project()
@@ -378,13 +424,13 @@ class Adapter:
             return self.open_issues(args)
         kind = 'issues-closed' if args.state == 'closed' and {'number', 'title', 'body', 'stateReason'} <= set(args.fields) else 'array'
         return self.read(['issue', 'list', '--repo', self.board.repo(), '--state', args.state, '--limit', str(args.limit),
-                          '--json', ','.join(args.fields)], kind)[1]
+                          *(['--label', args.label] if args.label else []), '--json', ','.join(args.fields)], kind)[1]
 
     def open_issues(self, args):
         """gh issue list cannot return comments, so this is one GraphQL query for both."""
         extra = set(args.fields) - {'number', 'title', 'body', 'state', 'labels', 'comments'}
-        if args.state != 'open' or extra:
-            self.fail(self.forge.USAGE, 'issue list with comments reads open issues only, with the fields number title body state labels comments')
+        if args.state != 'open' or args.label or extra:
+            self.fail(self.forge.USAGE, 'issue list with comments reads all open issues, with the fields number title body state labels comments')
         owner, name = self.board.repo().split('/')
         pages = self.read(['api', 'graphql', '--paginate', '--slurp', '-f', f'query={OPEN_ISSUES_QUERY}',
                            '-F', f'owner={owner}', '-F', f'repo={name}'], 'issues')[1]
@@ -403,10 +449,19 @@ class Adapter:
             self.halt(unknown)
         return {'number': int(number[1]), 'url': url.splitlines()[-1]}
 
+    def comment(self, noun, args, unknown):
+        """GitHub keeps the comments of issues and PRs together. A script's one-liner goes
+        through gh; an agent's file or edit goes over REST, which spends no GraphQL points."""
+        if args.body is not None and not args.edit:
+            self.write([noun, 'comment', str(args.number), *self.repo_flag('-R'), '--body', args.body], unknown)
+            return None
+        data = {'body': args.body if args.body is not None else self.text_of(args.body_file)}
+        if args.edit:
+            return self.write_json('PATCH', f'issues/comments/{args.edit}', data, unknown)
+        return self.write_json('POST', f'issues/{args.number}/comments', data, unknown)
+
     def issue_comment(self, args):
-        body = ['--body', args.body] if args.body is not None else ['--body-file', args.body_file]
-        self.write(['issue', 'comment', str(args.number), *self.repo_flag('-R'), *body],
-                   f'Comment outcome unknown for #{args.number}; inspect before retrying')
+        return self.comment('issue', args, f'Comment outcome unknown for #{args.number}; inspect before retrying')
 
     def issue_comments(self, args):
         """Every comment of an issue or a PR: GitHub numbers both together."""
@@ -414,15 +469,25 @@ class Adapter:
         fields = ('id', 'body', 'user', 'created_at', 'updated_at')
         return [{name: comment.get(name) for name in fields} for page in pages for comment in page]
 
-    def issue_edit(self, number, *flags):
+    def issue_edit(self, args):
+        flags = [part for flag, value in (('--title', args.title), ('--body-file', args.body_file)) if value for part in (flag, value)]
+        if not flags:
+            self.fail(self.forge.USAGE, 'issue edit needs --title or --body-file')
+        self.edit_issue(args.number, *flags)
+
+    def edit_issue(self, number, *flags):
         self.write(['issue', 'edit', str(number), *self.repo_flag('-R'), *flags],
                    f'Edit outcome unknown for issue #{number} ({" ".join(flags)}); reconcile before retrying')
+
+    def issue_close(self, args):
+        self.write_json('PATCH', f'issues/{args.number}', {'state': 'closed', 'state_reason': 'not_planned' if args.dropped else 'completed'},
+                        f'Close outcome unknown for issue #{args.number}; inspect before retrying')
 
     def issue_label(self, args):
         flags = [part for flag, labels in (('--add-label', args.add), ('--remove-label', args.remove)) for label in labels for part in (flag, label)]
         if not flags:
             self.fail(self.forge.USAGE, 'issue label needs --add or --remove')
-        self.issue_edit(args.number, *flags)
+        self.edit_issue(args.number, *flags)
 
     def issue_claim(self, args):
         bot = self.board.bot(args.bot)
@@ -445,7 +510,7 @@ class Adapter:
     def issue_release(self, args):
         bot = self.board.bot(args.bot)
         if bot:
-            self.issue_edit(args.number, '--remove-assignee', bot)
+            self.edit_issue(args.number, '--remove-assignee', bot)
 
     def label_ensure(self, args):
         self.write(['label', 'create', args.name, *self.repo_flag('-R'), '--color', args.color, '--force'],
@@ -459,7 +524,7 @@ class Adapter:
         strict = {'merged': ('prs-merged', {'title', 'body', 'url'}), 'open': ('prs-open', {'title', 'body', 'url', 'headRefName', 'files'})}
         kind, needs = strict.get(args.state, ('array', set()))
         changes = self.read(['pr', 'list', *self.repo_flag(), '--state', args.state, '--limit', str(args.limit),
-                             '--json', ','.join(fields)], kind if needs <= set(fields) else 'array')[1]
+                             *(['--search', args.search] if args.search else []), '--json', ','.join(fields)], kind if needs <= set(fields) else 'array')[1]
         return [self.with_ref(change) for change in changes]
 
     @staticmethod
@@ -506,24 +571,50 @@ class Adapter:
 
     def change_body(self, args):
         # REST, not gh pr view/edit: lanes do this about three times a card, and the REST
-        # quota is separate from the GraphQL one the board lives on. gh fills {owner}/{repo}
-        # from GH_REPO, else from the checkout.
-        if self.board.repo_override:
-            os.environ['GH_REPO'] = self.board.repo_override
-        path = f'repos/{{owner}}/{{repo}}/pulls/{args.number}'
+        # quota is separate from the GraphQL one the board lives on.
+        path = self.rest(f'pulls/{args.number}')
         if args.body_file is None:
             return self.read(['api', path, '--jq', '{headRefOid: .head.sha, body: (.body // "")}'], 'body')[1]
-        try:
-            body = Path(args.body_file).read_text(encoding='utf-8')
-        except (OSError, ValueError) as error:
-            self.fail(self.forge.USAGE, f'cannot read --body-file: {error}')
+        body = self.text_of(args.body_file)
         self.write(['api', '-X', 'PATCH', path, '--input', '-'], f'PR body update outcome unknown for #{args.number}; read the body before retrying',
                    json.dumps({'body': body}, indent=2, ensure_ascii=False) + '\n')
 
     def change_comment(self, args):
-        body = ['--body', args.body] if args.body is not None else ['--body-file', args.body_file]
-        self.write(['pr', 'comment', str(args.number), *self.repo_flag('-R'), *body],
-                   f'Comment outcome unknown for PR #{args.number}; inspect before retrying')
+        return self.comment('pr', args, f'Comment outcome unknown for PR #{args.number}; inspect before retrying')
+
+    def change_create(self, args):
+        unknown = f'PR creation outcome unknown for "{args.title}"; look for it before retrying'
+        flags = [part for flag, value in (('--base', args.base), ('--head', args.head)) if value for part in (flag, value)]
+        labels = [part for label in args.label for part in ('--label', label)]
+        said = self.write(['pr', 'create', *self.repo_flag('-R'), *(['--draft'] if args.draft else []), *flags,
+                           '--title', args.title, '--body-file', args.body_file, *labels], unknown, refused=REFUSED)
+        found = re.search(r'\S+/pull/([0-9]+)$', said)
+        if not found:
+            self.halt(unknown)
+        return self.with_ref({'number': int(found[1]), 'url': found[0]})
+
+    def change_ready(self, args):
+        self.write(['pr', 'ready', str(args.number), *self.repo_flag('-R')],
+                   f'Draft state unknown for PR #{args.number}; read it before retrying', refused=REFUSED)
+
+    def change_note(self, args):
+        unknown, data = f'Note outcome unknown for PR #{args.number}; read change threads before retrying', {'body': self.text_of(args.body_file)}
+        if args.edit:
+            return self.write_json('PATCH', f'pulls/comments/{args.edit}', data, unknown)
+        if not args.path or not args.sha:
+            self.fail(self.forge.USAGE, 'a new note needs --path and --sha')
+        if args.start_line and not args.line:
+            self.fail(self.forge.USAGE, '--start-line needs --line')
+        data.update(path=args.path, commit_id=args.sha)
+        side = {'new': 'RIGHT', 'old': 'LEFT'}[args.side]
+        data.update({'line': args.line, 'side': side} if args.line else {'subject_type': 'file'})
+        if args.start_line:
+            data.update(start_line=args.start_line, start_side=side)
+        return self.write_json('POST', f'pulls/{args.number}/comments', data, unknown)
+
+    def change_resolve(self, args):
+        self.write(graphql_command(RESOLVE_QUERY, {'threadId': args.thread})[1:],
+                   f'Resolve outcome unknown for thread {args.thread}; read change threads before retrying', refused=REFUSED)
 
     def pull_request_pages(self, query, number, kind):
         owner, name = self.board.repo().split('/')
@@ -533,8 +624,10 @@ class Adapter:
 
     def change_threads(self, args):
         pages = self.pull_request_pages(THREADS_QUERY, args.number, 'array')
-        return [{'id': thread['id'], 'path': thread['path'], 'line': thread['line'], 'resolved': thread['isResolved'],
-                 'comments': [note(comment) for comment in thread['comments']['nodes']]}
+        return [{'id': thread['id'], 'path': thread['path'], 'line': thread['line'], 'startLine': thread['startLine'],
+                 'side': None if thread['subjectType'] == 'FILE' else {'RIGHT': 'new', 'LEFT': 'old'}[thread['diffSide']],
+                 'outdated': thread['isOutdated'], 'resolved': thread['isResolved'],
+                 'comments': [note(comment, id=comment['databaseId'], url=comment['url']) for comment in thread['comments']['nodes']]}
                 for page in pages for thread in page['pullRequest']['reviewThreads']['nodes']]
 
     def change_approval(self, args):

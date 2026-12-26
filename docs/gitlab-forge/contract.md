@@ -20,10 +20,11 @@ The interface every super-board script, skill and hook uses to reach a forge (Gi
 | `card add N` | Put an issue on the board in the first column. Returns `{"id"}`, null on GitLab |
 | `card move N <column>…` | Move a card already on the board. With `--id <card id>` it takes several columns and uses the first the board has, 3 when it has none; `--ids` passes the `ids` of `board inspect --columns`, plus `project` from `board inspect --id`, so they are not read again |
 | `issue get N` | One issue |
-| `issue list` | Issues by state and label. With `comments` it returns every open issue and its last 8 comments, for the dependency graph |
+| `issue list` | Issues by `--state` and `--label`. With `comments` it returns every open issue and its last 8 comments, for the dependency graph |
 | `issue history` | Every issue, open and closed, with its body, for duplicate checks. No cap |
 | `issue comments N` | All comments of an issue |
 | `issue create` | Create an issue |
+| `issue edit N` | Replace the title or the body, for `super-board lint` |
 | `issue comment N` | Post a comment; `--edit <id>` edits one in place |
 | `issue label N` | Add and remove labels, never column labels |
 | `issue claim N` | Take a card for this bot; 11 when lost. `--no-read-back` skips the check that nobody else is assigned (`super-board-run.sh`). Without a bot, claim and release do nothing |
@@ -36,8 +37,8 @@ The interface every super-board script, skill and hook uses to reach a forge (Gi
 | `change ready N` | Take a change out of draft |
 | `change body N` | Read or write the body; `super-board-pr-body.sh` calls it to rewrite one block |
 | `change comment N` | Post a comment; `--edit <id>` edits one in place |
-| `change note N` | Create or edit a note on a file or a line (author notes) |
-| `change threads N` | Review threads and whether they are resolved |
+| `change note N` | Create or edit a note on a file (`--path`, `--sha`) or on its lines (`--line`, `--start-line`, `--side new\|old`), for author notes |
+| `change threads N` | Author notes and review threads: place, ids, authors, whether resolved |
 | `change resolve N <thread>` | Resolve one thread |
 | `change approval N` | `{"headRefOid", "state", "issues"}` read in one piece: the start of the evidence the approval check needs. The rest is `issue comments` and `user permission` |
 | `change mergeable N` | Whether the forge would accept a merge, and why not. Sends no extra `gh` command on GitHub |
@@ -54,7 +55,7 @@ The interface every super-board script, skill and hook uses to reach a forge (Gi
 | `repo get` | The repo this board uses |
 | `repo raw-url --sha <sha> <path>…` | Image URLs pinned to a commit ([§8](#8-raw-image-urls)) |
 | `user permission <user>` | A user's role on the repo |
-| `auth status` | Is the CLI logged in, and as whom |
+| `auth status` | `{"login"}`: who the CLI works as; 66 when it is not logged in |
 | `auth bot` | GitLab: create the bot, or issue it a new token |
 | `auth renew` | GitLab: renew the bot token |
 | `board inspect` | Read-only check of everything that needs the network. `--columns` returns only `{"columns": [names], "ids": {"field", "options": {name: id}}}`; `ids` is null on GitLab. `--id` returns `{"id"}` of the board, null on GitLab. `--title <t>` returns `{"project": {"owner", "number"}}` of the board with that title, 3 when there is none, `{"project": null}` on GitLab |
