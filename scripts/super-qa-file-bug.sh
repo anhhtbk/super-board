@@ -32,6 +32,7 @@
 # Never falls back to the repo's primary project — column semantics differ.
 #
 # Column: "Bug", override with $SUPER_QA_TARGET_OPTION_NAME.
+# Config: $SUPER_QA_CONFIG names one, else the project's active board.
 # Body checks bypass: SUPER_QA_ALLOW_WEAK_BODY=1 (not during autonomous runs).
 #
 # Stdout: the issue number — new, or the existing one on a fingerprint hit.
@@ -144,7 +145,7 @@ if [ -z "$FINGERPRINT" ]; then
     | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-|-$//g')"
 fi
 
-forge() { python3 "$(dirname "${BASH_SOURCE[0]}")/super-board-forge.py" "$@"; }
+forge() { python3 "$(dirname "${BASH_SOURCE[0]}")/super-board-forge.py" "$@" ${SUPER_QA_CONFIG:+--config "$SUPER_QA_CONFIG"}; }
 forge run check || exit $?
 
 # --- project resolution -----------------------------------------------------

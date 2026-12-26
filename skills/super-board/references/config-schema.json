@@ -359,7 +359,7 @@
   "collect": {
     // Sources `/super-collect` runs with no argument. Any of:
     // "sentry", "posthog", "github", "prs", "architecture", plus the `name` of
-    // any entry in `custom` below.
+    // any entry in `custom` below. With "forge": "gitlab" it is "gitlab", not "github".
     "sources": ["sentry", "posthog", "github", "prs", "architecture", "linear"],
     // Default window in days when no --since is given. Default 14.
     "window_days": 14,

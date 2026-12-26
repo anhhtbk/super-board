@@ -4,7 +4,9 @@
 One paginated search, `change history` of super-board-forge.py.
 Each PR comes back with its conversation comments, reviews and review threads, the
 author kind (User / Bot) on each, and `superReview: true` on super-review reports
-(marker `<!-- super-review:report -->`). Read-only; the agent reads the JSON for
+(marker `<!-- super-review:report -->`). On a GitLab board these are the merge requests:
+`reviews` is null there, and one whose discussion was cut at 100 notes says `partial: true`,
+which makes the source `truncated`. Read-only; the agent reads the JSON for
 recurring problems, not this script.
 
     collect_prs.py list [--since 14d|YYYY-MM-DD] [--repo owner/name] [--max 200] [--config cfg.json]
@@ -64,8 +66,9 @@ def shape(change):
     return {
         **{k: change[k] for k in ("number", "title", "url", "mergedAt", "author")},
         "comments": [note(c) for c in change["comments"]],
-        "reviews": [note(r) for r in change["reviews"]],
+        "reviews": None if change["reviews"] is None else [note(r) for r in change["reviews"]],
         "threads": [{**t, "comments": [note(c) for c in t["comments"]]} for t in change["threads"]],
+        **({"partial": True} if change["partial"] else {}),
     }
 
 
@@ -73,11 +76,12 @@ def list_prs(repo, since, max_prs=200, run=subprocess.run, config=None):
     module = forge()
     try:
         hub = module.connect(config, repo, best_effort=True)
-        hub.graphql = lambda query, variables: gh_graphql(query, variables, run)
+        if hub.board.forge == "github":
+            hub.graphql = lambda query, variables: gh_graphql(query, variables, run)
         found = hub.change_history(SimpleNamespace(since=since.date().isoformat(), max=max_prs))
     except module.ForgeError as e:
         raise RuntimeError(str(e)) from None
-    return [shape(change) for change in found["changes"]], found["truncated"]
+    return [shape(change) for change in found["changes"]], found["truncated"] or any(change["partial"] for change in found["changes"])
 
 
 def main(argv=None):
@@ -89,15 +93,17 @@ def main(argv=None):
     lp.add_argument("--repo")
     lp.add_argument("--max", type=int)
     a = p.parse_args(argv)
-    cfg, _ = cc.active_config(a.config)
-    repo = repo_slug(cfg, a.repo)
+    cfg, path = cc.active_config(a.config)
+    config, repo = a.config, repo_slug(cfg, a.repo)
+    if cfg.get("forge") == "gitlab":
+        config, repo = path, a.repo or (cfg.get("gitlab") or {}).get("project")
     if not repo:
         print(json.dumps({"source": "prs", "status": "unavailable", "error": "no repo.remote in config; pass --repo"}))
         return 2
     since = cc.since(a.since, cc.window_days(cfg))
     max_prs = a.max or int(cc.collect_block(cfg, "prs").get("max_prs", 200))
     try:
-        prs, truncated = list_prs(repo, since, max_prs, config=a.config)
+        prs, truncated = list_prs(repo, since, max_prs, config=config)
     except RuntimeError as e:
         print(json.dumps({"source": "prs", "status": "unavailable", "error": str(e)}))
         return 2

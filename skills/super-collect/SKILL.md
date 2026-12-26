@@ -1,6 +1,6 @@
 ---
 name: super-collect
-description: Find problems in one project, verify each, write one findings doc and hand it to Matt Pocock's /to-spec then /to-tickets; 1–5 tickets go to /implement-spec, 6+ to the super-board Backlog (no /to-spec or /to-tickets installed → files straight into Backlog). Source plug-ins - sentry (app errors), posthog (exceptions, rage/dead clicks, failure events, web vitals, tracking gaps), github (issues not on the board), prs (recurring problems in merged PRs and their review comments), architecture (refactor findings), plus any custom source added in onboard (an MCP server, HTTP API, CLI command or app). Each candidate is checked by one fresh verifier first. Dry-run by default. Use when the user says "super-collect", "/super-collect", "/super-collect sentry", "collect tickets", "triage errors onto the board", "what keeps breaking", or "find refactors".
+description: Find problems in one project, verify each, write one findings doc and hand it to Matt Pocock's /to-spec then /to-tickets; 1–5 tickets go to /implement-spec, 6+ to the super-board Backlog (no /to-spec or /to-tickets installed → files straight into Backlog). Source plug-ins - sentry (app errors), posthog (exceptions, rage/dead clicks, failure events, web vitals, tracking gaps), github / gitlab (issues not on the board), prs (recurring problems in merged PRs and their review comments), architecture (refactor findings), plus any custom source added in onboard (an MCP server, HTTP API, CLI command or app). Each candidate is checked by one fresh verifier first. Dry-run by default. Use when the user says "super-collect", "/super-collect", "/super-collect sentry", "collect tickets", "triage errors onto the board", "what keeps breaking", or "find refactors".
 ---
 
 # super-collect — find problems, hand them to the planning chain
@@ -26,7 +26,7 @@ files onto that project's board. The whole rule in plain words:
 | Command | Does |
 |---|---|
 | `/super-collect` | every source enabled in `collect.sources` |
-| `/super-collect <source> [<source>…]` | just those: `sentry`, `posthog`, `github`, `prs`, `architecture`, or a custom source's `name` |
+| `/super-collect <source> [<source>…]` | just those: `sentry`, `posthog`, `github` or `gitlab`, `prs`, `architecture`, or a custom source's `name` |
 | `--since 30d` / `--since 2026-09-01` | window; default `collect.window_days`, else 14 days |
 | `--yes` | write and file without the confirm step (never skips verify or dedupe) |
 | `--direct` | skip the planning chain: file each finding straight into Backlog |
@@ -49,7 +49,9 @@ No job, cadence or scheduler is created by this skill.
    `POSTHOG_PERSONAL_API_KEY`. Never print, echo or paste them.
 3. `.claude/bin/super-board-forge.py run guard 200` before each burst of forge calls.
 4. Snapshot the board with `.claude/bin/super-board-forge.py card list --config <cfg>`. A count mismatch or read failure halts; never treat a partial board as complete.
-   It is the dedupe set for verification and the "not on the board" set for `github`.
+   It is the dedupe set for verification and the "not on the board" set for `github` or `gitlab`.
+5. The issues of the board's own forge are the source `github`, or `gitlab` when the config says
+   `"forge": "gitlab"`. The other name → say so and stop (the filer exits 64 on it).
 
 Scripts live in `.claude/skills/super-collect/scripts/` (`S=` below). Every fetcher takes
 `--since` and prints JSON; a fetcher that cannot reach its source prints
@@ -62,8 +64,8 @@ Scripts live in `.claude/skills/super-collect/scripts/` (`S=` below). Every fetc
 |---|---|---|
 | `sentry` | `python3 $S/collect_sentry.py list --since <w>` — Sentry REST, Bearer token (scopes `event:read project:read`): org issues list, then `event <id>` / `tags <id>` for evidence | one unresolved issue → `bug`, fp `err|sentry|<id>` |
 | `posthog` | `python3 $S/collect_posthog.py list --since <w>` — HogQL `POST {host}/api/projects/{id}/query/` | one signal group → see table below |
-| `github` | Read open candidates with `.claude/bin/super-board-forge.py issue list --state open --fields number,title,body,labels,url --limit 300` (a full 300 is capped coverage, not a complete repo inventory), minus issues on the board and `source:*` labels | real work → **adopt** (`--adopt <n>`), never copied |
-| `prs` | `python3 $S/collect_prs.py list --since <w>` — every PR merged since the date, with comments, reviews and review threads (human and bot), super-review reports flagged (`<!-- super-review:report -->`) | one recurring root cause → `fix` / `refactor` / `feature`, fp `prs|<boundary>|<cause>` |
+| `github`, or `gitlab` on a GitLab board | Read open candidates with `.claude/bin/super-board-forge.py issue list --state open --fields number,title,body,labels,url --limit 300` (a full 300 is capped coverage, not a complete repo inventory: report it as `truncated`), minus issues on the board and `source:*` labels | real work → **adopt** (`--adopt <n>`), never copied; a closed GitLab issue is refused |
+| `prs` | `python3 $S/collect_prs.py list --since <w>` — every PR merged since the date, with comments, reviews and review threads (human and bot), super-review reports flagged (`<!-- super-review:report -->`). GitLab: merge requests, `reviews` is null, and one with over 100 comments says `partial` | one recurring root cause → `fix` / `refactor` / `feature`, fp `prs|<boundary>|<cause>` |
 | `architecture` | read-only finder sub-agent (below) | one finding → `refactor`, fp `arch|<module>|<problem>` |
 | custom (`collect.custom[]`) | `python3 $S/collect_custom.py list --since <w>` — http and cli sources run in the script; an `mcp` source comes back `status: agent`: call that server's read/list tool yourself (read-only), then pipe its JSON into `collect_custom.py normalize --name <n>` | one candidate → `bug` (errors, incidents) or `feature` (requests), `--source custom`, fp `custom|<name>|<key>` (the script emits it) |
 
@@ -146,6 +148,8 @@ and the window; nothing from other candidates. It checks, in order:
    then from the fix's merge date or release: Sentry `status: resolved` with `seenAfterRelease:
    false`; PostHog `stopped: true` (zero hits and ≥ 3 days of traffic since the merge; with
    `version_property`, no hits on versions after the fix). A refactor already landed counts too.
+   When the search prints that only the last 500 changes were searched, no match there does not
+   show that nobody fixed it: say so in `note`, and look at `git log` too.
 4. **Duplicate** — same symptom + same route/module as a card in the snapshot or an open issue.
 
 Verdict schema: `{verdict: file | drop-fixed | drop-stale | drop-noise | duplicate | needs-triage,
@@ -175,7 +179,7 @@ missing) or `--direct` → skip to **Filing** below and print the `reason` line 
    `docs/super-board/findings/collect-<YYYY-MM-DD>.md` (never overwrites; `-2`, `-3`, …) and
    prints the path. Only `file` and `needs-triage` findings go in; drops and duplicates are
    listed under "Not in this doc". A `duplicate` still gets its "Seen again" comment through
-   the filer (`--yes`, same fingerprint), and a `github` candidate is still adopted with
+   the filer (`--yes`, same fingerprint), and a `github` or `gitlab` candidate is still adopted with
    `--adopt <n>`: it is already a ticket.
 3. Run `/to-spec` on the findings doc. It writes the spec; answer its seam question from the doc.
 4. Run `/to-tickets` on that spec. Count the tickets it publishes.
@@ -186,19 +190,19 @@ missing) or `--direct` → skip to **Filing** below and print the `reason` line 
    - **6+ tickets → super-board**: add each ticket to Backlog with
      `$S/super-collect-file.sh --config <cfg> --adopt <n> --type bug|feature|refactor --yes`,
      then `/super-board lint`. Build → QA (with the security check) → Review → merge gate.
-   - Tickets in a local tracker (files, not GitHub issues) cannot go on the board: report
+   - Tickets in a local tracker (files, not issues of the board's forge) cannot go on the board: report
      their paths and stop.
 
 With `--yes` and no one to answer `/to-spec` or `/to-tickets` (a scheduler), use `--direct`.
 
 ## Filing
 
-The direct path (no planning chain, `--direct`, adopting a `github` issue, a duplicate's
+The direct path (no planning chain, `--direct`, adopting an issue, a duplicate's
 "Seen again" comment) and the 6+ adoption go through one script, which routes to the pack's filers:
 
 ```bash
 $S/super-collect-file.sh --config <cfg> --type bug|feature|refactor|fix \
-  --source sentry|posthog|github|prs|architecture|custom --title "<one line>" --body-file <md> \
+  --source sentry|posthog|github|gitlab|prs|architecture|custom --title "<one line>" --body-file <md> \
   --fingerprint "<key>" [--priority p] [--area a] [--label needs-triage] [--label ux] [--yes]
 $S/super-collect-file.sh --config <cfg> --adopt <n> --type <t> [--yes]
 ```
@@ -211,17 +215,19 @@ $S/super-collect-file.sh --config <cfg> --adopt <n> --type <t> [--yes]
   Evidence table (a missing row says `n/a — why`), fixes add an Evidence section. Evidence is
   links and counts — never secrets or user PII. The filer refuses a body that misses a section.
 - **Fingerprint per source** (the filer rejects a mismatch): sentry `err|sentry|<id>`, posthog
-  `posthog|<signal>|<key>` (fetchers emit it) or `gap|<workflow>`, github `github|<n>`, prs
+  `posthog|<signal>|<key>` (fetchers emit it) or `gap|<workflow>`, github `github|<n>`, gitlab `gitlab|<n>`, prs
   `prs|<boundary>|<cause>`, architecture `arch|<module>|<problem>`, custom `custom|<name>|<key>`.
 - **Dedupe** uses complete guarded paginated issue history, exact-fingerprint, repo-wide, any label: an open hit gets a "Seen again" comment; a
-  closed-only hit is a **recurrence**, filed again naming the closed issue.
+  closed-only hit is a **recurrence**, filed again naming the closed issue. On GitLab, when the
+  latest closed one has the label `dropped` ("will not be done"), nothing is filed; take that
+  label off to allow it again.
 - **Column** is the board's holding column (`Backlog`, else `Todo`/`To do`/`Triage`/`Inbox`); none
   → refused (exit 65).
 - The same-host repository lock serializes collector calls; digest receipts skip identical repeat comments. See [state and recovery](references/scheduled-intake.md).
 - Labels: `source:collect`, `collect:<source>`, every `--label`, plus the filer's own.
 
 Dry-run (direct path): run each verified item without `--yes`, show one table (`would-file` /
-`duplicate` / `recurrence` / `would-adopt`, plus the verifier's drops), wait for confirm, rerun
+`duplicate` / `recurrence` / `dropped` / `would-adopt`, plus the verifier's drops), wait for confirm, rerun
 with `--yes`.
 
 ## Report

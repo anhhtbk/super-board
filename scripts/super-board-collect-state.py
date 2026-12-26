@@ -108,6 +108,7 @@ def save(path, value):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--repo', required=True)
+    p.add_argument('--config', help='the board, when a project has several')
     p.add_argument('--lock', action='store_true')
     p.add_argument('--action', choices=['seen','begin','success','known-failure','reconcile'])
     p.add_argument('--fingerprint', default='')
@@ -116,6 +117,7 @@ def main():
     p.add_argument('command', nargs=argparse.REMAINDER)
     a = p.parse_args()
     key, lock_path, state_path = paths(a.repo)
+    board = ('--config', a.config) if a.config else ()
     args = a.command[1:] if a.command[:1] == ['--'] else a.command
     try:
         if a.lock:
@@ -125,7 +127,7 @@ def main():
             fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
             deadline = time.monotonic() + limit
             while True:
-                forge.call('run', 'check')
+                forge.call('run', 'check', *board)
                 try:
                     try_lock(fd)
                     break
@@ -136,7 +138,7 @@ def main():
                     time.sleep(.05)
             state = load(state_path)
             if state.get('pending'):
-                forge.call('run', 'halt', 'Collector write outcome unresolved; reconcile pending receipt before retrying')
+                forge.call('run', 'halt', 'Collector write outcome unresolved; reconcile pending receipt before retrying', *board)
             if not args:
                 raise ValueError('--lock needs the existing filer command')
             return run_locked(fd, key, lock_path, args)

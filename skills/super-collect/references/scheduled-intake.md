@@ -7,7 +7,7 @@ unconfigured Super Board source checkout.
 ## Host setup
 
 Give the agent runner the project's working directory, installed skills/helpers,
-authenticated GitHub CLI, Python, jq, and access to the configured sources.
+logged-in forge CLI of the board, Python, jq, and access to the configured sources.
 Credentials remain in the owning project's environment/secret store. Never put
 secrets or private ticket bodies in scheduler notifications or command arguments.
 Confirm the active config matches the intended repo/board, then test a dry run.
@@ -36,7 +36,7 @@ access. No universal scheduler service is bundled.
 Collectors serialize by repository identity on one machine. They share an OS lock
 (flock on POSIX, msvcrt on Windows, where the filer runs as a `bash` child under a
 per-hold token) in project-local `.claude/super-board/collect/`, resolved through
-the existing GitHub halt location across worktrees. `SB_COLLECT_STATE_DIR` can
+the existing halt location across worktrees. `SB_COLLECT_STATE_DIR` can
 select another dedicated shared ignored directory. The helper creates a
 self-ignoring `.gitignore` there, including after an app install. Receipts contain
 issue identifiers, fingerprints and hashes, never ticket bodies or credentials.
@@ -62,7 +62,8 @@ python3 .claude/bin/super-board-collect-state.py --repo owner/repo \
   --action reconcile --fingerprint 'the-exact-pending-fingerprint'
 ```
 
-This refuses a live writer and does not clear the GitHub halt. Follow the existing
+On a GitLab board `--repo` is `gitlab.url` and `gitlab.project` of the config with a `/`
+between them. This refuses a live writer and does not clear the halt. Follow the existing
 required-read/mutation recovery process before explicit restart. Failed placement
 can leave a known issue outside Backlog; do not report that as successful filing.
 

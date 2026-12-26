@@ -585,6 +585,52 @@ class Onboard(LiveCase):
         self.assertIn('merge method is ff', self.data('board', 'inspect')['advice'][0])
 
 
+class Collect(LiveCase):
+    """super-collect, as the bot."""
+    KEY = 'prs|dates|local-getters'
+
+    def run_script(self, name, *args):
+        return subprocess.run([ROOT / 'skills/super-collect/scripts' / name, '--config', str(self.config), *map(str, args)],
+                              capture_output=True, text=True, cwd=self.root, env={**self.env, 'SUPER_BOARD_BIN': str(ROOT / 'scripts')})
+
+    def filed(self, *args):
+        result = self.run_script('super-collect-file.sh', *args)
+        self.assertExit(0, result)
+        self.assertFalse(self.halt.exists())
+        return result.stdout.strip()
+
+    def test_from_an_issue_to_a_card_to_dropped(self):
+        ours = api('POST', f'{self.path}/issues', title='Somebody wrote this')['iid']
+        shut = api('POST', f'{self.path}/issues', title='Over')['iid']
+        api('PUT', f'{self.path}/issues/{shut}', state_event='close')
+        read = ('--config', self.config)
+        self.assertEqual([entry['number'] for entry in self.data('issue', 'list', *read)], [ours])
+        self.assertEqual(self.data('card', 'list', *read), [])
+        adopt = ('--adopt', ours, '--type', 'bug')
+        self.assertEqual(self.filed(*adopt), f'would-adopt|#{ours}|bug|Backlog')
+        self.assertEqual(self.filed(*adopt, '--yes'), str(ours))
+        self.assertEqual(set(api('GET', f'{self.path}/issues/{ours}')['labels']), {'bug', 'source:collect', 'status::backlog'})
+        self.assertExit(64, self.run_script('super-collect-file.sh', '--adopt', shut, '--type', 'bug', '--yes'))
+
+        finding = ('--type', 'fix', '--source', 'prs', '--title', 'Dates are a day off', '--body-file',
+                   ROOT / 'tests/fixtures/collect/tickets/fix-prs-date-only-parsing.md', '--fingerprint', self.KEY)
+        self.assertIn('would-file|', self.filed(*finding))
+        card = self.filed(*finding, '--yes')
+        made = api('GET', f'{self.path}/issues/{card}')
+        self.assertEqual((made['author']['username'], {'status::backlog', 'source:collect', 'collect:prs'} - set(made['labels'])), (self.bot, set()))
+        self.assertIn(f'duplicate|#{card}', self.filed(*finding))
+        api('PUT', f'{self.path}/issues/{card}', state_event='close')
+        self.assertIn(f'recurrence|#{card}', self.filed(*finding))
+        api('PUT', f'{self.path}/issues/{card}', add_labels='dropped')
+        self.assertIn(f'dropped|#{card}', self.filed(*finding))
+        self.assertEqual(self.filed(*finding, '--yes'), card)
+        self.assertEqual(len(api('GET', f'{self.path}/issues?per_page=100')), 3)
+
+        result = self.run_script('collect_prs.py', 'list', '--since', '2026-01-01')
+        self.assertExit(0, result)
+        self.assertEqual({key: json.loads(result.stdout)[key] for key in ('repo', 'truncated', 'prs')}, {'repo': self.name, 'truncated': False, 'prs': []})
+
+
 class Limits(LiveCase):
     def test_creating_too_many_issues(self):
         """GitLab counts the calls, so an issue without a title uses the limit up and creates nothing."""

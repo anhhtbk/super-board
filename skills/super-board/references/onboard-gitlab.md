@@ -105,7 +105,8 @@ Step 6 changes who merges → look at this table again before step 8.
 
 ## 7. Bug sources
 
-"GitHub issues" is "GitLab issues" here, and its ping is `$F board inspect --access --config <staged>`.
+"GitHub issues" is "GitLab issues" here, saved as `gitlab` in `collect.sources`. The ping for it and for
+"Past PRs" is `$F board inspect --access --config <staged>`.
 
 ## 8. ✅ Review
 

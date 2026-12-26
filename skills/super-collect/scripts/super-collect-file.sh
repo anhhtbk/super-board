@@ -14,19 +14,21 @@
 #   4. one fingerprint shape per source, so the same problem keys the same way on
 #      every run: sentry `err|sentry|<issue-id>`, posthog `posthog|<signal>|<key>`
 #      (tracking gaps: `gap|<workflow>`),
-#      github `github|<issue#>`, prs `prs|<boundary>|<cause>`,
+#      github `github|<issue#>` (on a GitLab board: gitlab `gitlab|<issue#>`), prs `prs|<boundary>|<cause>`,
 #      architecture `arch|<module>|<problem>`.
 #
 # Usage:
 #   super-collect-file.sh --config <cfg.json> --type bug|feature|refactor|fix \
-#     --source sentry|posthog|github|prs|architecture|custom --title "<one line>" --body-file <md> \
+#     --source sentry|posthog|github|gitlab|prs|architecture|custom --title "<one line>" --body-file <md> \
 #     --fingerprint "<stable key>" [--priority high|medium|low] [--area <a>] \
 #     [--label <l>]... [--yes]          # e.g. --label needs-triage --label ux
 #   super-collect-file.sh --config <cfg.json> --adopt <issue#> --type bug|feature|refactor [--yes]
 #
-# Stdout: dry-run → one `would-file|duplicate|recurrence|would-adopt` plan line;
+# Stdout: dry-run → one `would-file|duplicate|recurrence|dropped|would-adopt` plan line;
 #         --yes   → the issue number (new, existing on a dedupe hit, or adopted).
-# Exits:  0 ok · 64 bad args · 65 no holding column · 66 unreadable/weak body
+# `dropped` (GitLab): the last card for this problem was closed as "will not be done", so
+# nothing is filed. Taking the label `dropped` off that issue allows it again.
+# Exits:  0 ok · 64 bad args, or an issue that cannot be adopted · 65 no holding column · 66 unreadable/weak body
 #         70 gh failure · 71 filed but not placed (number still on stdout)
 #         79 repository paused (existing issue number still on stdout after discovery)
 set -uo pipefail
@@ -57,13 +59,17 @@ die() { echo "$1" >&2; exit "$2"; }
 [ -n "$CONFIG" ] && [ -r "$CONFIG" ] || die "config not found: ${CONFIG:-<unset>}" 66
 case "$TYPE" in bug|feature|refactor|fix) ;; *) die "--type must be bug|feature|refactor|fix (got: ${TYPE:-<unset>})" 64 ;; esac
 case "$PRIORITY" in high|medium|low) ;; *) die "--priority must be high|medium|low (got: $PRIORITY)" 64 ;; esac
+FORGE=$(jq -r '.forge // "github"' "$CONFIG")
 
 if [ -z "$ADOPT" ]; then
   case "$SOURCE" in
-    sentry) FP_PREFIX="err|sentry|" ;; posthog) FP_PREFIX="posthog|" ;; github) FP_PREFIX="github|" ;;
+    sentry) FP_PREFIX="err|sentry|" ;; posthog) FP_PREFIX="posthog|" ;;
+    github|gitlab)
+      [ "$SOURCE" = "$FORGE" ] || die "--source ${SOURCE}: this board is on ${FORGE}, so its issues are the source '${FORGE}'" 64
+      FP_PREFIX="${SOURCE}|" ;;
     prs) FP_PREFIX="prs|" ;; architecture) FP_PREFIX="arch|" ;;
     custom) FP_PREFIX="custom|" ;;   # onboard's "➕ Add another source": custom|<name>|<key>
-    *) die "--source must be sentry|posthog|github|prs|architecture|custom (got: ${SOURCE:-<unset>})" 64 ;;
+    *) die "--source must be sentry|posthog|github|gitlab|prs|architecture|custom (got: ${SOURCE:-<unset>})" 64 ;;
   esac
   [ -n "$TITLE" ] || die "--title is required" 64
   [ -n "$FP" ]    || die "--fingerprint is required (dedupe key)" 64
@@ -81,7 +87,8 @@ OWNER=$(jq -r '.project.owner // empty' "$CONFIG")
 NUMBER=$(jq -r '.project.number // empty' "$CONFIG")
 PTITLE=$(jq -r '.project.title // empty' "$CONFIG")
 REMOTE=$(jq -r '.repo.remote // empty' "$CONFIG")
-[ -n "$OWNER" ] && [ -n "$NUMBER" ] || die "config lacks project.owner / project.number" 66
+if [ "$FORGE" = gitlab ]; then REMOTE=""   # the config's gitlab block names the project
+else [ -n "$OWNER" ] && [ -n "$NUMBER" ] || die "config lacks project.owner / project.number" 66; fi
 
 BIN="${SUPER_BOARD_BIN:-}"
 if [ -z "$BIN" ]; then
@@ -99,16 +106,23 @@ REPO_PATH=$(jq -r '.repo.path // empty' "$CONFIG")
 case "$REPO_PATH" in /*) [ ! -d "$REPO_PATH" ] || export SB_REPO_PATH="${SB_REPO_PATH:-$REPO_PATH}" ;; esac
 forge() { python3 "$BIN/super-board-forge.py" "$@" --config "$CONFIG"; }
 forge run check || exit $?
-LIVE=(); [ -n "$REMOTE" ] || LIVE=(--live)
+LIVE=(); [ -n "$REMOTE" ] || [ "$FORGE" = gitlab ] || LIVE=(--live)
 REPO_NAME=$(forge repo get ${LIVE[@]+"${LIVE[@]}"} --fields nameWithOwner | jq -r .nameWithOwner) || exit $?
 case "$REPO_NAME" in */*) ;; *) die "cannot resolve owner/name for collector" 70;; esac
 REPO_FLAG=(); [ -z "$REMOTE" ] || REPO_FLAG=(--repo "$REPO_NAME")
-STATE="$BIN/super-board-collect-state.py"
-LOCK_KEY=$(printf '%s' "$REPO_NAME" | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.read().lower().encode()).hexdigest())')
-if [ "${SB_COLLECT_LOCK_HELD:-}" != "$LOCK_KEY" ]; then
-  exec python3 "$STATE" --repo "$REPO_NAME" --lock -- "$0" "${ORIGINAL_ARGS[@]}"
+BOARD_NAME="project ${OWNER}/${NUMBER}"; STATE_REPO="$REPO_NAME"
+if [ "$FORGE" = gitlab ]; then
+  # The project is the board. Receipts hold issue numbers, so a GitHub repo of the same name keeps its own.
+  OWNER="${REPO_NAME%/*}"; PTITLE="$REPO_NAME"; BOARD_NAME="$REPO_NAME"
+  STATE_REPO="$(jq -r '.gitlab.url | rtrimstr("/")' "$CONFIG")/$REPO_NAME"
+  export SUPER_QA_CONFIG="$CONFIG"
 fi
-state() { python3 "$STATE" --repo "$REPO_NAME" --action "$1" --fingerprint "${FP:-adopt|$ADOPT}" --digest "${DIGEST:-}" --issue "${2:-}"; }
+STATE="$BIN/super-board-collect-state.py"
+LOCK_KEY=$(printf '%s' "$STATE_REPO" | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.read().lower().encode()).hexdigest())')
+if [ "${SB_COLLECT_LOCK_HELD:-}" != "$LOCK_KEY" ]; then
+  exec python3 "$STATE" --config "$CONFIG" --repo "$STATE_REPO" --lock -- "$0" "${ORIGINAL_ARGS[@]}"
+fi
+state() { python3 "$STATE" --config "$CONFIG" --repo "$STATE_REPO" --action "$1" --fingerprint "${FP:-adopt|$ADOPT}" --digest "${DIGEST:-}" --issue "${2:-}"; }
 DIGEST=""
 if [ -n "$BODY_FILE" ]; then
   DIGEST=$(python3 -c 'import hashlib,sys; print(hashlib.sha256((sys.argv[1]+"\0").encode()+open(sys.argv[2],"rb").read()).hexdigest())' "$SOURCE" "$BODY_FILE") || exit 70
@@ -147,7 +161,7 @@ for c in Backlog Todo "To do" Triage Inbox; do
   hit=$(echo "$COLUMNS_JSON" | jq -r --arg c "$c" 'first(.columns[] | select(. == $c)) // empty')
   if [ -n "$hit" ]; then HOLD="$hit"; break; fi
 done
-[ -n "$HOLD" ] || die "project ${OWNER}/${NUMBER} has no holding column (Backlog, Todo, To do, Triage, Inbox) — refusing: the filers would fall back to Ready" 65
+[ -n "$HOLD" ] || die "${BOARD_NAME} has no holding column (Backlog, Todo, To do, Triage, Inbox) — refusing: the filers would fall back to Ready" 65
 
 place() { # $1 = issue number, $2 = its url. A failure is exit 71 for this card, not a halt.
   local item_id project
@@ -174,8 +188,16 @@ tag() { # $1 = issue number, rest = labels; best-effort
 
 # --- adopt ------------------------------------------------------------------
 if [ -n "$ADOPT" ]; then
+  if [ "$FORGE" = gitlab ]; then
+    # A closed issue is Done on a GitLab board, whatever column it is given.
+    ISSUE=$(forge issue get "$ADOPT" --fields url,state) || exit $?
+    [ "$(printf '%s' "$ISSUE" | jq -r .state)" = OPEN ] || die "#${ADOPT} is closed; reopen it before adopting it" 64
+    URL=$(printf '%s' "$ISSUE" | jq -r .url)
+  fi
   if [ "$YES" -ne 1 ]; then echo "would-adopt|#${ADOPT}|${TYPE}|${HOLD}"; exit 0; fi
-  URL=$(forge issue get "$ADOPT" ${REPO_FLAG[@]+"${REPO_FLAG[@]}"} --fields url | jq -r .url) || exit $?
+  if [ "$FORGE" != gitlab ]; then
+    URL=$(forge issue get "$ADOPT" ${REPO_FLAG[@]+"${REPO_FLAG[@]}"} --fields url | jq -r .url) || exit $?
+  fi
   BOARD=$(forge card list --item-list) || exit $?
   # A matching issue number without its repository URL cannot prove whether
   # this is already our card. Preserve potentially live work until reconciled.
@@ -196,10 +218,13 @@ fi
 
 # --- dedupe -----------------------------------------------------------------
 # Repo-wide, any label, any state. An open hit is a duplicate; a closed-only hit
-# is a recurrence — file again, but name the issue that claimed the fix.
+# is a recurrence — file again, but name the issue that claimed the fix — unless the
+# last one was dropped: somebody decided against it, so it is not filed again.
 # Exact match on a whitespace-delimited token: `err|sentry|441` must not hit `err|sentry|4411`.
-ISSUES_JSON=$(forge issue history --repo "$REPO_NAME" --fields number,state,body) || exit $?
-HITS=$(printf '%s' "$ISSUES_JSON" | jq -r --arg fp "$FP" '[.[] | select(any(.body | splits("\\s+"); . == $fp))] | sort_by(.state != "OPEN") | map("\(.number) \(.state)") | .[]') || exit 70
+ISSUES_JSON=$(forge issue history --repo "$REPO_NAME" --fields number,state,stateReason,body) || exit $?
+MATCHES=$(printf '%s' "$ISSUES_JSON" | jq -c --arg fp "$FP" '[.[] | select(any(.body | splits("\\s+"); . == $fp))]') || exit 70
+HITS=$(printf '%s' "$MATCHES" | jq -r 'sort_by(.state != "OPEN") | map("\(.number) \(.state)") | .[]') || exit 70
+DROPPED_HIT=$(printf '%s' "$MATCHES" | jq -r 'max_by(.number) | select(.stateReason == "NOT_PLANNED") | .number') || exit 70
 
 OPEN_HIT=$(echo "$HITS" | awk '$2=="OPEN"{print $1; exit}')
 CLOSED_HIT=$(echo "$HITS" | awk '$2!="OPEN" && $1!=""{print $1; exit}')
@@ -215,6 +240,12 @@ if [ -n "$OPEN_HIT" ]; then
 $(cat "$BODY_FILE")" >/dev/null 2>&1 || { forge run halt "Collector comment outcome unknown for #${OPEN_HIT}; reconcile before retrying"; echo "$OPEN_HIT"; exit 79; }
   state success "$OPEN_HIT" || exit $?
   echo "$OPEN_HIT"; exit 0
+fi
+
+if [ -n "$DROPPED_HIT" ]; then
+  if [ "$YES" -ne 1 ]; then echo "dropped|#${DROPPED_HIT}|${TYPE}|${TITLE}"; exit 0; fi
+  echo "note: #${DROPPED_HIT} was dropped, so nothing is filed; take its label 'dropped' off to allow it again" >&2
+  echo "$DROPPED_HIT"; exit 0
 fi
 
 if [ "$YES" -ne 1 ]; then
