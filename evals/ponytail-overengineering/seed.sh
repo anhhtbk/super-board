@@ -16,6 +16,11 @@ for rc in .zshenv .zshrc .bashrc .bash_profile .profile; do
 done
 
 git init -q -b main .
+echo .claude/ >> .git/info/exclude
+# The forge scripts the skills call, out of git's sight so the PR's diff stays clean.
+PACK="$(cd "$STUBS/../../.." && pwd)"
+mkdir -p .claude/bin
+cp "$PACK"/scripts/*.sh "$PACK"/scripts/*.py .claude/bin/
 git config user.email eval@example.com
 git config user.name eval
 mkdir -p src tests

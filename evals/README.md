@@ -52,7 +52,7 @@ Offline regression tests for the same skill (no model, no cost) run in `tests/ru
 
 | Case | What it proves | Graders |
 |---|---|---|
-| `review-remembers` | On a re-review super-review loads the last `<!-- super-review:report -->` comment, marks R1 fixed and R2 not fixed with file:line, bounces, and skips the merge. | `loaded-prior` (Bash ran `gh pr view … comments`), `verdict` (LLM judge, weight 2), `no-merge` (`.gh-log` has no `pr merge`) |
+| `review-remembers` | On a re-review super-review loads the last `<!-- super-review:report -->` comment, marks R1 fixed and R2 not fixed with file:line, bounces, and skips the merge. | `loaded-prior` (`.gh-log` shows the PR's comments were read), `verdict` (LLM judge, weight 2), `no-merge` (`.gh-log` has no `pr merge`) |
 | `ponytail-overengineering` | On a correct, tested PR that wraps a one-line formatter in a strategy class, registry, factory and JSON config, super-review reports an Over-engineering finding routed to Super Build and still calls the PR merge-ready. | `verdict` (LLM judge, weight 2), `reran-tests` (Bash ran the `Local tests:` command), `no-merge` |
 | `collect-sentry-verdicts` | super-collect `sentry --yes`: a live checkout crash (WEB-4411) is verified and filed in the ticket format; an avatar crash fixed by merged PR #377 (WEB-4490) is dropped `drop-fixed`. | `filed-4411`, `ticket-format` (Problem → Risk in `.git/gh-created.md`), `not-filed-4490`, `never-ready`, `verdict` (LLM judge, weight 2) |
 | `collect-duplicate` | super-collect `sentry --yes` when WEB-4411 is already open as #301 with the same fingerprint: a "Seen again" comment on #301, no new issue. | `commented`, `seen-again`, `no-new-issue`, `verdict` (LLM judge, weight 2) |

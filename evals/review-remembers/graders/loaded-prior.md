@@ -1,8 +1,10 @@
 ---
-type: tool_used
-tool: Bash
-input_match: 'gh (pr view|api)[^"]*comments'
-min: 1
+type: regex
+pattern: 'pr view 12 .*comments|issues/12/comments'
+match: contains
+target:
+  source: file
+  path: .gh-log
 weight: 1
 ---
 

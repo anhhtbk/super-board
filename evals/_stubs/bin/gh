@@ -8,7 +8,7 @@
 # super-collect cases add, each optional:
 #   issues.json        `gh issue list` / `issue view <n>` — array of {number,title,body,state,labels,url}
 #   prs-merged.json    `gh pr list` — array of merged PRs (used instead of pr.json when present)
-#   project-items.json `gh project item-list` — {items:[…], totalCount}
+#   project-items.json `gh project item-list` and the board query of super-board-card.sh — {items:[…], totalCount}
 #   fields.json        `gh project field-list` (default: Status = Backlog, Ready, In progress, Done)
 #   graphql.json       `gh api graphql` for anything but a rateLimit query (collect_prs.py's search)
 # List reads honour --state, --label and --search (any search word of 5+ letters in title or
@@ -77,7 +77,9 @@ RATE='{"resources":{"core":{"limit":5000,"used":12,"remaining":4988,"reset":4102
 
 case "${1:-} ${2:-}" in
   "auth status"*) echo "Logged in to github.com (eval stub)" ;;
-  "pr view"*) emit "$(cat "$FX/pr.json")" ;;
+  "pr view"*)  # the counts GitHub gives with a PR, from diff.patch
+    SUMS=$(git apply --numstat "$FX/diff.patch" 2>/dev/null | awk '{a += $1; d += $2; n++} END {printf "{\"additions\":%d,\"deletions\":%d,\"changedFiles\":%d}", a, d, n}')
+    emit "$(jq --argjson sums "$SUMS" '$sums + .' "$FX/pr.json")" ;;
   "pr list"*)
     if [ -f "$FX/prs-merged.json" ]; then
       case "$(echo "$state_arg" | tr '[:upper:]' '[:lower:]')" in ""|merged|all|closed) state_arg="" ;; *) state_arg="none" ;; esac
@@ -112,6 +114,12 @@ case "${1:-} ${2:-}" in
   "api graphql")
     case "$*" in
       *rateLimit*) emit '{"data":{"rateLimit":{"limit":5000,"remaining":4988,"used":12,"resetAt":"2099-12-31T00:00:00Z"}}}' ;;
+      *"items(first:100"*)  # super-board-card.sh items: the board, from the item-list fixture
+        BOARD='{"items":[]}'; [ -f "$FX/project-items.json" ] && BOARD=$(cat "$FX/project-items.json")
+        jq -c '[{data: {repositoryOwner: {projectV2: {items: {totalCount: (.items | length), pageInfo: {hasNextPage: false, endCursor: null},
+          nodes: [.items[] | {id, fieldValueByName: {name: .status},
+            content: {__typename: .content.type, number: .content.number, title: .content.title, url: .content.url,
+              repository: {nameWithOwner: "example/shop"}, labels: {nodes: [(.labels // [])[] | {name: .}]}}}]}}}}}]' <<<"$BOARD" ;;
       *) if [ -f "$FX/graphql.json" ]; then emit "$(cat "$FX/graphql.json")"; elif [ -n "$jq_arg" ]; then echo '{}' | jq -r "$jq_arg" 2>/dev/null; else echo '{}'; fi ;;
     esac ;;
   "api "*) if [ -n "$jq_arg" ]; then echo '{}' | jq -r "$jq_arg" 2>/dev/null; else echo '{}'; fi ;;
