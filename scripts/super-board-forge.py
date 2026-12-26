@@ -9,6 +9,8 @@ with GitHub's field names; data a forge does not have is null. There is no raw A
 verb: a missing operation becomes a new verb, added when a caller needs it.
 
 Verbs
+  board inspect               GitLab: is everything a run needs from the network in order? 66 when not,
+                              with problems, warnings and fixes. --access: only the login and the project
   board inspect --columns     the board's columns, and the ids a move needs
   board inspect --id          the board's own id
   board inspect --title <t>   the board with this title, for a --config of its own; null on a
@@ -64,6 +66,9 @@ Verbs
   repo raw-url <path>...      image URLs pinned to the commit --sha, one per line. Offline
   user permission <user>      what this user may do in the repo
   auth status                 who the forge CLI is logged in as; 66 when it is not
+  auth bot                    GitLab, for a person: create the bot the config names, or give it a new token
+                              on this machine. Safe to repeat. --maintainer: that role instead of Developer
+  auth renew                  GitLab, for a person: renew the bot's token. Refused while the board runs
   help --lane <lane>          what a lane agent must know about this board's forge
   run check                   exit 79 when the run is halted
   run halt <reason>           write the halt file (always exits 79)
@@ -232,7 +237,7 @@ class Board:
     """What an adapter needs to know about the call."""
 
     def __init__(self, config=None, repo=None, best_effort=False):
-        self.config = find_config(config, repo=repo)
+        self.config, self.config_file = find_config(config, repo=repo), config
         self.forge = forge_of(self.config)
         self.repo_override = repo
         self.best_effort = best_effort
@@ -342,7 +347,8 @@ LANES = {
 
 # verb: (object whose fields it returns or None, takes --best-effort, arguments)
 VERBS = {
-    'board inspect': (None, True, [(('--columns',), {'action': 'store_true'}), (('--id',), {'action': 'store_true'}), (('--title',), {}), (('--owner',), {})]),
+    'board inspect': (None, True, [(('--columns',), {'action': 'store_true'}), (('--id',), {'action': 'store_true'}), (('--title',), {}), (('--owner',), {}),
+                                   (('--access',), {'action': 'store_true'})]),
     'board setup': (None, False, []),
     'card list': ('card', True, [(('--item-list',), {'action': 'store_true'})]),
     'card status': (None, True, [NUMBER]),
@@ -383,6 +389,8 @@ VERBS = {
     'user permission': (None, True, [(('login',), {})]),
     'repo get': ('repo', True, [(('--live',), {'action': 'store_true'})]),
     'auth status': (None, True, []),
+    'auth bot': (None, False, [(('--maintainer',), {'action': 'store_true'})]),
+    'auth renew': (None, False, []),
     'help --lane': (None, False, [(('lane',), {'choices': tuple(LANES)})]),
     'run check': (None, False, []),
     'run halt': (None, False, [(('reason',), {})]),
@@ -393,7 +401,7 @@ VERBS = {
 
 
 # verb: options of which exactly one must be given
-ONE_OF = {'board inspect': ('columns', 'id', 'title'), 'issue comment': ('body', 'body_file'), 'change comment': ('body', 'body_file')}
+ONE_OF = {'board inspect': ('columns', 'id', 'title', 'access'), 'issue comment': ('body', 'body_file'), 'change comment': ('body', 'body_file')}
 
 
 def parse(argv):
@@ -412,7 +420,8 @@ def parse(argv):
     if args.best_effort and not best_effort:
         raise ForgeError(USAGE, f'{name} does not take --best-effort')
     one_of = ONE_OF.get(name)
-    if one_of and sum(getattr(args, option) not in (None, False) for option in one_of) != 1:
+    given = sum(getattr(args, option) not in (None, False) for option in one_of or ())
+    if one_of and given != 1 and (given or name != 'board inspect'):  # without any: the full check
         raise ForgeError(USAGE, f'{name} takes exactly one of ' + ', '.join('--' + option.replace('_', '-') for option in one_of))
     allowed = PARTIAL.get(name) or FIELDS.get(kind, ())
     if args.fields is not None:

@@ -89,7 +89,9 @@ Run the same preconditions as `run.md` §Preconditions, minus PID checks:
    `python3 .claude/bin/super-board-verification-ready.py --config <config>`; exit 9
    stops before dispatch until the owning project's verification commands are configured.
    Preserve work; repair setup and restart explicitly, never bounce to Build. Exit 66: the
-   config's forge is not supported yet; stop and dispatch nothing.
+   config's forge is not supported yet; stop and dispatch nothing. On a GitLab board, then run
+   `.claude/bin/super-board-forge.py board inspect --config <config>`: exit 66 → show each problem with
+   its fix, stop and dispatch nothing; exit 0 → show its `warnings`.
 2. Production-merge guard: refuse `base_branch: main` + `human_approves_merge:
    false` when deploy markers exist (same rule as super-board-run.sh).
 3. Worktree check: if legacy `.worktrees/issue-*` exists, halt for inspection/move
@@ -329,6 +331,7 @@ don't stall on prompts:
     "Bash(.claude/bin/super-board-forge.py run check:*)", "Bash(.claude/bin/super-board-forge.py run guard:*)",
     "Bash(.claude/bin/super-board-forge.py run quota:*)", "Bash(.claude/bin/super-board-forge.py run resume:*)",
     "Bash(.claude/bin/super-board-forge.py auth status:*)", "Bash(.claude/bin/super-board-forge.py help --lane:*)",
+    "Bash(.claude/bin/super-board-forge.py board inspect:*)",
     "Bash(.claude/bin/super-board-forge.py repo get:*)", "Bash(.claude/bin/super-board-forge.py repo raw-url:*)",
     "Bash(.claude/bin/super-board-forge.py card list:*)", "Bash(.claude/bin/super-board-forge.py card status:*)",
     "Bash(.claude/bin/super-board-forge.py card move:*)", "Bash(.claude/bin/super-board-forge.py issue get:*)",

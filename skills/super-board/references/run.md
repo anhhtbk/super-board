@@ -71,6 +71,7 @@ bounded receipt and delegate the external skill after normal final reconciliatio
 | Active config exists | Halt: "Run `super-board onboard` first." |
 | Project + required columns exist | Halt: "Project / columns missing. Run `super-board onboard` to repair." |
 | Forge login valid (`auth status`; board readable) | Halt with its error. How to sign in again is in your forge's notes (`forge/github.md` → "Signing in"). |
+| GitLab board: login, bot, rights and settings | Run `.claude/bin/super-board-forge.py board inspect --config <config>`. Exit 66: show each problem with its fix and halt, dispatch nothing. Exit 0: show its `warnings`. The bot's token ending soon is one, with the command that renews it. |
 | `pre-flight.md` all items `[✓]` | Halt: "Pre-flight incomplete — fix these: [list]." |
 | No issues missing ACs in active columns | Halt: "N issues need clarification. Run `super-board lint`." |
 | Clean git working tree on base branch | Halt: "Working tree dirty. Stash or commit before running." |

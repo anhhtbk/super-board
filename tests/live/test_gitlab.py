@@ -2,7 +2,9 @@
 """The GitLab adapter against a real GitLab. By hand only: see README.md."""
 from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -488,6 +490,99 @@ class Gate(Checkout):
         reply = api('POST', f'{self.path}/issues/{issue}/discussions/{thread["id"]}/notes', body='done')
         api('POST', f'{self.path}/issues/{issue}/notes/{reply["id"]}/award_emoji', name='thumbsup')
         self.merges(number, sha)
+
+
+class Onboard(LiveCase):
+    """Steps 2, 3, 4 and 8 of onboard, on a project that has nothing yet, by a person who is logged in to glab."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        for label in api('GET', f'{cls.path}/labels?per_page=100'):
+            api('DELETE', f'{cls.path}/labels/{label["id"]}')
+        subprocess.run(['git', 'remote', 'add', 'origin', f'{URL}/{cls.name}.git'], cwd=cls.root, check=True)
+        folders = (os.environ.get('GLAB_CONFIG_DIR'), Path.home() / '.config/glab-cli', Path.home() / 'Library/Application Support/glab-cli')
+        cls.env['GLAB_CONFIG_DIR'] = str(next(folder for folder in folders if folder and Path(folder).is_dir()))
+        if (Path.home() / 'Library').is_dir():  # macOS looks for the keychain with glab's token here
+            (cls.home / 'Library').symlink_to(Path.home() / 'Library')
+        cls.me, cls.robot = api('GET', 'user')['username'], f'{cls.project["path"]}-super-board'
+        cls.token_path = next((cls.home / '.config/super-board').iterdir())
+        cls.addClassCleanup(cls.delete_bots)  # before the project goes: GitLab keeps its bots otherwise
+
+    @classmethod
+    def delete_bots(cls):
+        for bot in cls.bots():
+            api('DELETE', f'{cls.path}/service_accounts/{bot["id"]}?hard_delete=true')
+
+    @classmethod
+    def bots(cls):
+        return api('GET', f'{cls.path}/service_accounts?per_page=100')
+
+    def configure(self, **more):
+        self.config.write_text(json.dumps({'forge': 'gitlab', 'gitlab': {'url': URL, 'project': self.name}, 'base_branch': 'main', **more}))
+
+    def finds(self, *checks):
+        result = self.forge('board', 'inspect')
+        self.assertExit(66, result)
+        self.assertFalse(self.halt.exists())
+        problems = json.loads(result.stdout)['problems']
+        self.assertEqual([found['check'] for found in problems], list(checks), result.stderr)
+        return problems[-1]['problem']
+
+    def give_token(self, **more):
+        """Another token for the bot, straight in its file."""
+        [bot] = self.bots()
+        made = api('POST', f'{self.path}/service_accounts/{bot["id"]}/personal_access_tokens', **{'name': 't', 'scopes': ['api'], **more})
+        self.token_path.write_text(made['token'])
+
+    def test_twice_gives_one_board_and_one_bot(self):
+        self.configure()
+        report = self.data('board', 'inspect', '--access')
+        self.assertEqual((report['login'], report['can_create_bot']), (self.me, True))
+        self.finds('labels')
+        first = self.data('board', 'setup')
+        self.assertEqual(len(first['created']), 7 + 1 + 3 + 1 + 6)
+        self.assertEqual(self.data('board', 'setup'), {'created': [], 'url': first['url']})
+        self.assertEqual([board['name'] for board in api('GET', f'{self.path}/boards')], ['super-board'])
+        report = self.data('board', 'inspect')
+        self.assertEqual((report['problems'], report['merge_role']), ([], 'maintain'))
+
+        self.configure(notifications={'bot_identity': self.robot})
+        self.assertIn(self.bot, self.finds('identity'))  # the token of another bot is in the file
+        made = self.forge('auth', 'bot')
+        self.assertExit(0, made)
+        self.assertEqual({key: json.loads(made.stdout)[key] for key in ('username', 'created', 'role')}, {'username': self.robot, 'created': True, 'role': 'write'})
+        token = self.token_path.read_text().strip()
+        self.assertEqual(self.token_path.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(token, made.stdout + made.stderr)
+        self.assertIn('takes the role Maintainer', self.finds('merge'))
+        again = self.data('auth', 'bot', '--maintainer')
+        self.assertEqual((again['created'], again['role']), (False, 'maintain'))
+        self.assertEqual(self.token_path.read_text().strip(), token)
+        self.assertEqual([bot['username'] for bot in self.bots()], [self.robot])
+        report = self.data('board', 'inspect')
+        self.assertEqual((report['login'], report['role'], report['warnings']), (self.robot, 'maintain', []))
+
+        # The token: soon over, renewed, over, wrong, and one that may do too little.
+        self.give_token(expires_at=(date.today() + timedelta(days=9)).isoformat())
+        old = self.token_path.read_text()
+        self.assertRegex(self.data('board', 'inspect')['warnings'][0], 'in (8|9|10) days')
+        self.assertGreater(self.data('auth', 'renew')['expires_at'], (date.today() + timedelta(days=360)).isoformat())
+        self.assertNotEqual(self.token_path.read_text(), old)
+        self.assertEqual(self.data('board', 'inspect')['warnings'], [])
+        self.give_token(expires_at=(date.today() - timedelta(days=2)).isoformat())
+        self.assertIn('has expired', self.finds('login'))
+        self.token_path.write_text('glpat-wrong')
+        self.assertIn('missing, wrong or revoked', self.finds('login'))
+        self.give_token(scopes=['read_user'], expires_at=(date.today() + timedelta(days=90)).isoformat())
+        self.finds('scope')
+        self.assertEqual(self.data('auth', 'bot')['created'], False)
+        self.data('board', 'inspect')
+
+        api('PUT', self.path, squash_option='never')
+        self.finds('squash')
+        api('PUT', self.path, squash_option='default_off', merge_method='ff')
+        self.assertIn('merge method is ff', self.data('board', 'inspect')['advice'][0])
 
 
 class Limits(LiveCase):

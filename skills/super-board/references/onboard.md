@@ -33,6 +33,7 @@ only enabled entries applying to this project count.
 | One tool | ask with `AskUserQuestion` (≤ 4 questions per call, ≤ 4 options per question; the built-in "Other" box is the free-text option). NEVER free-text a choice that has options |
 | Fix, don't ask | a must-have (skills, scripts, workflows, guard hooks, settings entries, old folders, config keys, labels, columns) is fixed with NO question and listed under "Fixed for you". Only system tools and sign-ins are asked — through Claude Code's own permission prompt on the exact command |
 | Save as you go | every answer is written to `.claude/super-board/onboard-answers.json` the moment it is given |
+| One forge | GitHub is described here. A GitLab board follows [onboard-gitlab.md](onboard-gitlab.md) for steps 2, 3 and 4 and its additions to 1, 7 and 8 |
 | Write once | files in the repo (config, settings.json allow lines, AGENTS.md, CLAUDE.md, docs) change only at step 8, after "Write everything". GitHub-side actions the user just picked (create or extend the board, create `staging`) run in their own step |
 | Secrets | NEVER read, grep, cat or source a dotenv file. Key names only, via `.claude/bin/super-board-env-check.sh` |
 
@@ -133,7 +134,11 @@ Write it atomically (temp file + rename) after every answer. A halt never loses 
 ## Step by step
 
 ```
-0. SILENT DETECT (no questions, nothing printed but the start screen)
+0. SILENT DETECT (no questions but the forge, nothing printed but the start screen)
+   ├─ which forge: a config → its `forge` (none means GitHub). No config: `origin` on github.com →
+   │    GitHub, no question. Otherwise AskUserQuestion "Where does this project live?" (header
+   │    "Forge") [GitHub / GitLab], the likelier one first and Recommended (a host other than
+   │    github.com → GitLab; no origin → GitHub). GitLab → read onboard-gitlab.md now and follow it
    ├─ answers file, .claude/super-board/configs/*.json → resume / re-run screens
    ├─ instruction files: python3 $SB/super-board-agents-md.py detect
    ├─ manifests + README (board names), branches + deploy signals ($SB/super-board-setup.py branch)
@@ -205,7 +210,7 @@ Write it atomically (temp file + rename) after every answer. A halt never loses 
       root (or with the same `--root`). It resumes the saved plan and verifies remote results;
       it never takes a new snapshot over a partially upgraded board. No extra setup question.
 
-2. 🔑 GITHUB
+2. 🔑 GITHUB                                              (GitLab: onboard-gitlab.md)
    ├─ Bash(gh auth status). Signed in with project scopes → `✓ GitHub connected.`; continue below.
    ├─ Not signed in → one line, then Bash(gh auth login) — the permission prompt asks.
    ├─ Missing scopes → "This opens a browser to approve board access — needed to move cards and
@@ -230,7 +235,7 @@ Write it atomically (temp file + rename) after every answer. A halt never loses 
       configured claim identity. Otherwise `super-board-bot[bot]` when a GitHub App is installed
       on the repo, else the login. Stage `notifications.bot_identity` for step 8; see second-account.md.
 
-3. 🗂️ BOARD — one question: which board
+3. 🗂️ BOARD — one question: which board                   (GitLab: onboard-gitlab.md)
    ├─ One checklist line, one labels line, no question about either:
    │      Columns: ✓ Backlog ✓ Ready ✓ Building ✓ QA ✓ Review ✓ Blocked ✓ Done
    │      Labels: feature · bug · qa (qa skips Building; no label = feature)
@@ -253,7 +258,7 @@ Write it atomically (temp file + rename) after every answer. A halt never loses 
    Blocked with 🙋 (block-template.md); a card dropped on purpose is closed and moved to Done.
    Second account chosen in step 2 → finish references/second-account.md now; verify bot access.
 
-4. 🌿 BRANCH
+4. 🌿 BRANCH                                              (GitLab: then its merge settings)
    ├─ python3 $SB/super-board-setup.py branch → one line:
    │      Found: main (deploys to production via Vercel), no staging.
    ├─ AskUserQuestion "Where should finished work merge?" (header "Branch"):
@@ -380,6 +385,7 @@ Write it atomically (temp file + rename) after every answer. A halt never loses 
    │    │    inspect the saved map and resolve the local skill for the actual host.
    │    └─ docs/agents/issue-tracker.md; docs/super-board/PROJECT.md (a sub-agent drafts it from
    │       manifests + README + tree, no question; listed in the table as "PROJECT.md drafted")
+   ├─ GitLab: the config's own shape, the bot, and the last check (onboard-gitlab.md step 8)
    └─ Delete onboard-staged/; keep the answers file (re-runs use it).
 
 DONE — run `python3 $SB/super-board-verification-ready.py --config <saved config>`;
@@ -498,6 +504,7 @@ remove a pending recovery record; use its saved state to reconcile a conflict be
 2. **Active pointer** — `.claude/super-board/active` holds exactly the slug + `\n`.
 3. **Board columns and labels** — `gh project field-list <n> --owner <o>` returns Backlog, Ready,
    Building, QA, Review, Blocked, Done (no Skipped); `gh label list` has qa, bug, feature.
+   GitLab: `.claude/bin/super-board-forge.py board inspect --config <config>` exits 0.
 4. **Setup green** — `python3 .claude/bin/super-board-setup.py check` exits 0 (or only `needs`
    the user declined).
 5. **Workflow runtime** — unless `worker_backend` is `"claude-p"`, the step-1 `node --check` passes.

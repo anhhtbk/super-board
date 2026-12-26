@@ -166,7 +166,7 @@ Only a `done` comment counts, after a request that names the exact SHA and scope
 | Less than 30 days left | `run` and onboard warn and print the renewal command. Nothing renews by itself |
 | Expired | `run` does not start. Onboard issues a new token for the same bot |
 
-**`auth renew`** refuses while the board runs. It must pass `expires_at` (the default is one week) and write the new token to disk at once. It must never send the old token again: reusing one revokes the new one too. Other tokens of the same bot are not affected.
+**`auth renew`** refuses while the board runs. It must pass `expires_at` (the default is one week) and write the new token to disk at once. It must never send the old token again: reusing one revokes the new one too. Other tokens of the same bot are not affected. When the answer is lost, it deletes the old token file and points to `auth bot`.
 
 ## 7. Pushing as the bot
 
@@ -219,7 +219,7 @@ Still eight steps; step 2 is titled "GitLab". The GitHub flow does not change.
 
 No project yet: create a private one, use an existing one, or do it later. Ask for the namespace, personal by default; never create a group. Ask here whether to use a bot.
 
-**Step 3, board.** Run `board setup` without asking. It creates only what is missing and changes or deletes nothing of the user's. Look for the board `super-board` before creating it, because GitLab allows two with the same name; a duplicate label returns 409. Existing open issues are not added; print how many there are and point to the issue source in step 7.
+**Step 3, board.** Run `board setup` without asking. It makes the column labels, `dropped`, the routing labels `feature`, `bug` and `qa`, and the board. It creates only what is missing and changes or deletes nothing of the user's. Look for the board `super-board` before creating it, because GitLab allows two with the same name; a duplicate label returns 409. Existing open issues are not added; print how many there are and point to the issue source in step 7.
 
 **Step 4, merge settings,** after the target branch is chosen:
 

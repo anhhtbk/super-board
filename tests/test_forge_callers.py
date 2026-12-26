@@ -38,6 +38,7 @@ ALLOWED = {
     'scripts/super-board-setup.py': 'installs and checks the CLIs; the old-board migration is GitHub only',
     'install.sh': 'names the files it copies',
     'skills/super-board/references/onboard.md': 'describes signing in to one forge',
+    'skills/super-board/references/onboard-gitlab.md': 'signing in to GitLab and making the project',
     'skills/super-board/references/second-account.md': "adding the robot's own GitHub account",
     'skills/super-board/references/forge/github.md': 'what differs on GitHub',
     'skills/git-sync/SKILL.md': 'pushes as the user',

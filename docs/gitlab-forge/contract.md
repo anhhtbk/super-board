@@ -56,9 +56,9 @@ The interface every super-board script, skill and hook uses to reach a forge (Gi
 | `repo raw-url --sha <sha> <path>…` | Image URLs pinned to a commit ([§8](#8-raw-image-urls)) |
 | `user permission <user>` | A user's role on the repo |
 | `auth status` | `{"login"}`: who the CLI works as; 66 when it is not logged in |
-| `auth bot` | GitLab: create the bot, or issue it a new token |
+| `auth bot` | GitLab: create the bot, or issue it a new token. `--maintainer` gives that role instead of Developer; a role is never lowered |
 | `auth renew` | GitLab: renew the bot token |
-| `board inspect` | Read-only check of everything that needs the network. `--columns` returns only `{"columns": [names], "ids": {"field", "options": {name: id}}}`; `ids` is null on GitLab. `--id` returns `{"id"}` of the board, null on GitLab. `--title <t>` returns `{"project": {"owner", "number"}}` of the board with that title, 3 when there is none, `{"project": null}` on GitLab |
+| `board inspect` | Read-only check of everything that needs the network. Returns `login`, `role`, `expires_at`, `merge_role` (the least role that may merge into `base_branch`), `can_create_bot`, `problems` (each with `check`, `problem`, `fix`), `warnings` and `advice`; any problem exits 66 and still prints this. `--access` stops after the login, the project and the role. GitHub has only the three options below: without one it exits 64. `--columns` returns only `{"columns": [names], "ids": {"field", "options": {name: id}}}`; `ids` is null on GitLab. `--id` returns `{"id"}` of the board, null on GitLab. `--title <t>` returns `{"project": {"owner", "number"}}` of the board with that title, 3 when there is none, `{"project": null}` on GitLab |
 | `board setup` | Create what the board is missing; safe to run again |
 | `help --lane <lane>` | What a lane agent must know ([§6](#6-prose-prompts-and-permissions)) |
 

@@ -103,6 +103,11 @@ if [ "$WORKER_BACKEND" != "claude-p" ]; then
 fi
 
 python3 "$SB_BIN/super-board-verification-ready.py" --config "$CONFIG_PATH"
+if [ "$(jq -r '.forge // "github"' "$CONFIG_PATH")" = "gitlab" ]; then
+  # Login, bot, rights and settings. On 66 its stderr names each problem and the fix.
+  INSPECTED=$(python3 "$SB_BIN/super-board-forge.py" board inspect --config "$CONFIG_PATH") || exit $?
+  jq -r '(.warnings + .advice)[] | "⚠️  " + .' <<<"$INSPECTED" >&2
+fi
 
 RUN_DATE=$(date +%Y-%m-%d)
 RUN_MANIFEST="docs/super-board/runs/${RUN_DATE}-${CONFIG_SLUG}.md"

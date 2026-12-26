@@ -4,8 +4,8 @@
 Onboard asks the questions; this script finds things out and fixes the must-haves,
 so step 1 (Checks) can say "Fixed for you" without asking anything.
 
-    super-board-setup.py check   [--root DIR] [--pack DIR]            what is missing / old (read-only)
-    super-board-setup.py fix     [--root DIR] [--pack DIR] [--no-helpers] [--dry-run]
+    super-board-setup.py check   [--root DIR] [--pack DIR] [--forge F] what is missing / old (read-only)
+    super-board-setup.py fix     [--root DIR] [--pack DIR] [--forge F] [--no-helpers] [--dry-run]
                                                                        apply every must-have, then re-check
     super-board-setup.py migrate-config <config.json> [--dry-run]     old config keys → v3 keys
     super-board-setup.py names   [--root DIR]                          two board-name suggestions
@@ -15,7 +15,8 @@ so step 1 (Checks) can say "Fixed for you" without asking anything.
                                                                        columns + labels + Skipped → Done
 
 Every command prints one JSON object. `--text` on check/fix prints the short ✓ lists the
-onboard screen shows instead.
+onboard screen shows instead. `--forge` is github or gitlab: where the board onboard is making
+will live. Without it the saved configs say so, and with none of those it is github.
 
 What `fix` does, with NO question (all of it backed up first to
 .claude/super-board/backup/<ts>/):
@@ -344,7 +345,7 @@ def glab_ready():
     return bool(found) and tuple(map(int, found.groups())) >= (1, 139, 0)
 
 
-def check(root, pack, host="claude", home=None, catalog=None):
+def check(root, pack, host="claude", home=None, catalog=None, forge=None):
     claude = os.path.join(root, ".claude")
     pack_version = read(os.path.join(pack, "VERSION")) if pack else None
     have_v = installed_version(root)
@@ -366,11 +367,16 @@ def check(root, pack, host="claude", home=None, catalog=None):
     locked = False
     paths = sorted(glob.glob(os.path.join(claude, "super-board", "configs", "*.json")))
     forges, forge_errors, forge_warnings = forge_check(root, paths)
+    gate = [sys.executable, os.path.join(os.path.dirname(__file__), "super-board-verification-ready.py"), "--config"]
+    if forge and forge not in forges:
+        forges.add(forge)
+        ready = subprocess.run([*gate, "-"], input=json.dumps({"forge": forge}), capture_output=True, text=True)
+        if ready.returncode == 66:  # no config yet, so only the forge is judged
+            verification["the new board"] = ready.stderr.strip()
+            locked = True
     for p in paths:
         cfg = load_json(p)
-        ready = subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__),
-                                "super-board-verification-ready.py"), "--config", p],
-                               capture_output=True, text=True)
+        ready = subprocess.run([*gate, p], capture_output=True, text=True)
         if ready.returncode:
             verification[os.path.relpath(p, root)] = ready.stderr.strip()
             locked = locked or ready.returncode == 66
@@ -439,8 +445,8 @@ def backup(root, paths, stamp):
     return os.path.relpath(dest, root) + "/"
 
 
-def fix(root, pack, helpers=True, dry=False, host="claude", home=None, catalog=None):
-    before = check(root, pack, host, home, catalog)
+def fix(root, pack, helpers=True, dry=False, host="claude", home=None, catalog=None, forge=None):
+    before = check(root, pack, host, home, catalog, forge)
     fixed, notes = [], []
     claude = os.path.join(root, ".claude")
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -522,7 +528,7 @@ def fix(root, pack, helpers=True, dry=False, host="claude", home=None, catalog=N
         up = os.path.join(claude, "super-board", "upgrade.json")
         if os.path.exists(up):
             os.remove(up)
-    after = check(root, pack, host, home, catalog) if not dry else before
+    after = check(root, pack, host, home, catalog, forge) if not dry else before
     return {**after, "upgraded": before["upgrade"], "from": before["from"], "fixed": fixed,
             "notes": notes, "backup": bdir}
 
@@ -1063,7 +1069,10 @@ def main(argv):
             host, home, catalog = flag(rest, "--host", "claude"), flag(rest, "--home", os.environ.get("SUPER_BOARD_SKILLS_HOME")), flag(rest, "--catalog", os.environ.get("SUPER_BOARD_SKILLS_CATALOG"))
             if host not in ("claude", "codex"):
                 raise ValueError("--host must be claude or codex")
-            res = check(root, pack, host, home, catalog) if cmd == "check" else fix(root, pack, "--no-helpers" not in rest, dry, host, home, catalog)
+            forge = flag(rest, "--forge")
+            if forge not in (None, "github", "gitlab"):
+                raise ValueError("--forge must be github or gitlab")
+            res = check(root, pack, host, home, catalog, forge) if cmd == "check" else fix(root, pack, "--no-helpers" not in rest, dry, host, home, catalog, forge)
             if res.get("error") == "pack-not-found":
                 print(json.dumps(res, indent=1))
                 return 66

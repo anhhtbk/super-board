@@ -891,7 +891,7 @@ class Setup(GitLabCase):
     def test_a_second_run_changes_nothing(self):
         self.has(labels=['bug'])
         made = self.data('board', 'setup')
-        self.assertEqual(len(made['created']), 7 + 1 + 1 + 6)
+        self.assertEqual(len(made['created']), 7 + 1 + 2 + 1 + 6)  # columns, dropped, two of the three routes, the board and its lists
         self.assertEqual(made['url'], f'{URL}/{PROJECT}/-/boards/1')
         state = self.gitlab_file.read_text()
         self.assertEqual(json.loads(state)['boards'], [{'id': 1, 'name': 'super-board', 'lists': COLUMN_LABELS[:-1]}])
@@ -900,7 +900,7 @@ class Setup(GitLabCase):
         self.assertEqual(self.gitlab_file.read_text(), state)
 
     def test_only_what_is_missing(self):
-        self.has(labels=[*COLUMN_LABELS, 'dropped'], boards=[{'id': 3, 'name': 'mine', 'lists': []}, {'id': 4, 'name': 'super-board', 'lists': COLUMN_LABELS[1:4]}])
+        self.has(labels=[*COLUMN_LABELS, 'dropped', 'feature', 'bug', 'qa'], boards=[{'id': 3, 'name': 'mine', 'lists': []}, {'id': 4, 'name': 'super-board', 'lists': COLUMN_LABELS[1:4]}])
         self.assertEqual(self.data('board', 'setup')['created'], ['list Backlog', 'list Review', 'list Blocked'])
         self.assertEqual(json.loads(self.gitlab_file.read_text())['boards'][0], {'id': 3, 'name': 'mine', 'lists': []})
 

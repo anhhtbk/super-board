@@ -5,12 +5,15 @@ error, never an empty success: a new call must be tried on a real GitLab first.
 
 A change's lines are the places GitLab takes a note at: {path: [[old or null, new or null], ...]}.
 
-State: url, me (who is logged in, null: nobody), users {name: {id, bot, level}}, project
+State: url, me (who is logged in, null: nobody), glab and version (what they say of themselves),
+tokens {value: {user, scopes, expires_at, dead: expired | revoked}} ('' is the login glab keeps; one of
+me that lasts, when it is not given), users {name: {id, bot, level, admin, service}}, project
 {path, default_branch, renamed_from, protected [rules], and any setting GitLab shows}, labels, boards, issues, changes, branches [names], faults. A fault is
 {match, writes, times, after, set, down | status, headers, body, stderr}: match is text in
 "METHOD path data", writes takes only writes, times how many calls it takes (absent: all).
 after: GitLab does the call first, then the fault strikes. set: what another agent does to
 an issue or change at that moment, {issue: number, field: value}; alone, the call is still answered."""
+from datetime import date, timedelta
 import json
 import os
 from pathlib import Path
@@ -171,8 +174,28 @@ class Rest:
             raise Refused(404, '404 Project Not Found')
         return name, found[2]
 
+    def account(self, name):
+        return {'id': self.state['users'][name]['id'], 'username': name, 'name': 'super-board', 'external': True}
+
+    def token(self, value):
+        found = self.state['tokens'][value]
+        return {'id': 7, 'name': 'super-board', 'scopes': found['scopes'], 'expires_at': found['expires_at'], 'active': True, 'revoked': False}
+
+    def issue_token(self, user, expires_at):
+        """A year is the most GitLab gives, and without a date a renewed token lasts one week."""
+        if not expires_at or date.fromisoformat(expires_at) > date.today() + timedelta(days=366):
+            unknown(f'a token until {expires_at}')
+        value = f'glpat-made-{len(self.state["tokens"])}'
+        self.state['tokens'][value] = {'user': user, 'scopes': ['api'], 'expires_at': expires_at}
+        return {**self.token(value), 'token': value}
+
     def write(self, method, path, sent):
         state = self.state
+        if (method, path) == ('POST', 'personal_access_tokens/self/rotate'):
+            if set(sent) != {'expires_at'}:
+                unknown(f'a rotation with {sorted(sent)}')
+            state['tokens'][state['used']]['dead'] = 'revoked'
+            answer(200, self.issue_token(state['me'], sent['expires_at']))
         name, rest = self.inside(path)
         if name == state['project'].get('renamed_from'):
             raise Refused(405, 'Non GET methods are not allowed for moved projects')
@@ -201,6 +224,31 @@ class Rest:
                     else:
                         entry['labels'].remove(label)
 
+        if rest.startswith(('service_accounts', 'members')):
+            if state['users'][state['me']]['level'] < 40 and not state['users'][state['me']].get('admin'):
+                raise Refused(403, '403 Forbidden')
+            people = {str(user['id']): name for name, user in state['users'].items()}
+        if (method, rest) == ('POST', 'service_accounts'):
+            _, username = take('name', 'username')
+            if username in state['users']:
+                raise Refused(400, {'username': ['has already been taken']})
+            state['users'][username] = {'id': 100 + len(people), 'bot': True, 'level': 0, 'service': True}
+            answer(201, self.account(username))
+        if method == 'POST' and (found := re.fullmatch(r'service_accounts/(\d+)/personal_access_tokens', rest)):
+            _, scopes, ends = take('name', 'scopes', 'expires_at')
+            if scopes != ['api']:
+                unknown(f'a token for {scopes}')
+            answer(201, self.issue_token(people[found[1]], ends))
+        if (method, rest) == ('POST', 'members'):
+            user, level = take('user_id', 'access_level')
+            if state['users'][people[str(user)]]['level']:
+                raise Refused(409, 'Member already exists')
+            state['users'][people[str(user)]]['level'] = level
+            answer(201, {'id': user, 'access_level': level})
+        if method == 'PUT' and (found := re.fullmatch(r'members/(\d+)', rest)):
+            [level] = take('access_level')
+            state['users'][people[found[1]]]['level'] = level
+            answer(200, {'id': int(found[1]), 'access_level': level})
         if (method, rest) == ('POST', 'labels'):
             label, color = take('name', 'color')
             if not re.fullmatch('#[0-9A-Fa-f]{6}', color):
@@ -304,14 +352,23 @@ class Rest:
     def get(self, path):
         state = self.state
         if path == 'user':
-            answer(200, {**self.author(state['me']), 'bot': state['users'][state['me']]['bot']})
+            me = state['users'][state['me']]
+            answer(200, {**self.author(state['me']), 'bot': me['bot'], **({'is_admin': True} if me.get('admin') else {})})
+        if path == 'version':
+            answer(200, {'version': state.get('version', '19.7.0'), 'revision': '0'})
+        if path == 'personal_access_tokens/self':
+            answer(200, self.token(state['used']))
         if path == 'users':
             [name] = self.take('username')
             answer(200, [self.author(name)] if name in state['users'] else [])
         project, (_, rest) = state['project'], self.inside(path)
         if rest is None:
-            answer(200, {'id': 16, 'path_with_namespace': project['path'], 'default_branch': project['default_branch'], 'squash_option': 'default_off',
+            answer(200, {'id': 16, 'path_with_namespace': project['path'], 'default_branch': project['default_branch'], 'squash_option': 'default_off', 'merge_method': 'merge',
                          **{name: value for name, value in project.items() if name not in ('path', 'protected', 'renamed_from')}})
+        if rest == 'service_accounts':
+            if state['users'][state['me']]['level'] < 40 and not state['users'][state['me']].get('admin'):
+                raise Refused(403, '403 Forbidden')
+            self.page([self.account(name) for name, user in state['users'].items() if user.get('service')])
         if rest == 'protected_branches':
             self.page([{'id': number, **rule} for number, rule in enumerate(project.get('protected', []), 1)])
         if rest == 'labels':
@@ -498,6 +555,10 @@ def assign(state, sent):
 def serve(state, method, where, text):
     if not state['me']:
         answer(401, {'message': '401 Unauthorized'})
+    if state['tokens'][state['used']].get('dead') == 'expired':
+        answer(401, {'error': 'invalid_token', 'error_description': 'Token is expired. You can either do re-authorization or token refresh.'})
+    if 'api' not in state['tokens'][state['used']]['scopes'] and not where.startswith(('user', 'personal_access_tokens/self')):
+        answer(403, {'error': 'insufficient_scope', 'error_description': 'The request requires higher privileges than provided by the access token.', 'scope': 'api'})
     if where == 'graphql':
         graphql(state, json.loads(text))
     path, _, query = where.partition('?')
@@ -505,6 +566,20 @@ def serve(state, method, where, text):
         Rest(state, query).get(path) if method == 'GET' else Rest(state, query).write(method, path, json.loads(text))
     except Refused as error:
         answer(error.status, {'message': error.message})
+
+
+def log_in(state):
+    """Who asks: the token in the environment, else the login glab keeps."""
+    given = os.environ.get('GITLAB_TOKEN', '')
+    if 'tokens' not in state:  # this test is not about tokens: any one will do
+        return {**state, 'used': '', 'tokens': {'': {'user': state['me'], 'scopes': ['api'], 'expires_at': '2099-01-01'}}}
+    found = state['tokens'].get(given)
+    return {**state, 'used': given, 'me': found['user'] if found and found.get('dead') != 'revoked' else None}
+
+
+def save(path, state, kept):
+    """What the call changed, without who made it."""
+    path.write_text(json.dumps({name: value for name, value in {**state, **kept}.items() if name in kept or name not in ('used', 'tokens')}), encoding='utf-8')
 
 
 def strike(fault, state):
@@ -520,9 +595,11 @@ def strike(fault, state):
 
 def main(argv):
     if argv == ['--version']:
-        return print('glab 1.139.0 (fake)')
+        world_file = Path(os.environ.get('FAKE_GLAB_STATE', ''))
+        return print('glab ' + ((json.loads(world_file.read_text(encoding='utf-8')) if world_file.is_file() else {}).get('glab') or '1.139.0') + ' (fake)')
     path = Path(os.environ['FAKE_GLAB_STATE'])
-    state = json.loads(path.read_text(encoding='utf-8'))
+    given = json.loads(path.read_text(encoding='utf-8'))
+    state, kept = log_in(given), {name: given[name] for name in ('me', 'tokens') if name in given}
     text = sys.stdin.read() if '--input' in argv else ''
     env = {name: value for name, value in os.environ.items() if name.startswith(('GITLAB_', 'GLAB_', 'GL_')) or name.endswith('_TOKEN')}
     with open(os.environ['FAKE_GLAB_LOG'], 'a', encoding='utf-8') as log:
@@ -547,7 +624,7 @@ def main(argv):
                 except Answer as done:
                     reply = done
             if strike(fault, state) is None:
-                path.write_text(json.dumps(state), encoding='utf-8')
+                save(path, state, kept)
                 sys.exit(fault.get('stderr', lost))
         except Answer as struck:
             reply = struck
@@ -557,7 +634,7 @@ def main(argv):
             serve(state, method, rest[0], text)
         except Answer as done:
             reply = done
-    path.write_text(json.dumps(state), encoding='utf-8')
+    save(path, state, kept)
     show(*reply.parts)
 
 

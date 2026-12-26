@@ -9,6 +9,8 @@ can repeat it.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -18,6 +20,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 from urllib.parse import quote, urlencode, urlsplit
 
@@ -26,11 +29,18 @@ COLUMNS = {'status::backlog': 'Backlog', 'status::ready': 'Ready', 'status::buil
            'status::review': 'Review', 'status::blocked': 'Blocked', 'status::done': 'Done'}
 COLORS = ('#6B7280', '#428BCA', '#ED9121', '#8E44AD', '#0E7490', '#C0392B', '#2E7D32')
 DROPPED = 'dropped'
+# Which lanes a card takes. issue label adds only a label that exists.
+ROUTES = {'feature': '#1D76DB', 'bug': '#D73A4A', 'qa': '#8E44AD'}
 BOARD = 'super-board'
 PAGE = 100
 # A host may cut a command off after two minutes, so a longer wait is a halt.
 LONGEST_WAIT = 90
 SEARCHED = 500
+GLAB, GITLAB = (1, 139, 0), (19, 7, 0)
+ROLES = {30: 'write', 40: 'maintain', 50: 'admin'}
+NAMED = {30: 'Developer', 40: 'Maintainer', 50: 'Owner'}
+# A bot's token lives a year, the most GitLab allows, and is announced a month before it ends.
+TOKEN_DAYS, SOON = 365, 30
 
 # What would send a call to another server, or as someone else than the config says.
 REDIRECTS = ('GITLAB_HOST', 'GITLAB_URI', 'GL_HOST', 'GITLAB_API_HOST', 'GITLAB_REPO', 'GITLAB_GROUP', 'GITLAB_SUBFOLDER',
@@ -157,6 +167,33 @@ def seconds(value):
     return int(value) if re.fullmatch(r'\d+', str(value)) else 60
 
 
+def version(text):
+    found = re.search(r'(\d+)\.(\d+)\.(\d+)', text)
+    return tuple(map(int, found.groups())) if found else (0, 0, 0)
+
+
+def dotted(numbers):
+    return '.'.join(map(str, numbers))
+
+
+def role(level):
+    return next((name for least, name in (*sorted(ROLES.items(), reverse=True), (20, 'triage'), (10, 'read')) if level >= least), 'none')
+
+
+def today():
+    """GitLab counts the days of a token in UTC."""
+    return datetime.now(timezone.utc).date()
+
+
+def in_a_year():
+    return (today() + timedelta(days=TOKEN_DAYS)).isoformat()
+
+
+def left(ends):
+    """Days until a token ends; None when it never does."""
+    return (date.fromisoformat(ends) - today()).days if ends else None
+
+
 def names(labels):
     """The labels a caller sees: columns are not labels to it."""
     return [{'name': label} for label in labels if label not in COLUMNS]
@@ -267,7 +304,7 @@ until then. If your host ends a command sooner, run the gate in the background, 
         self.board, self.forge = board, forge
         self.reader = forge.load('super-board-github-read.py')
         self.git = forge.load('super-board-forge-git.py').Git(self)
-        self.environment, self.logins = None, {}
+        self.environment, self.logins, self.as_user = None, {}, False
 
     def fail(self, code, message, data=None):
         raise self.forge.ForgeError(code, message, data)
@@ -283,7 +320,7 @@ until then. If your host ends a command sooner, run the gate in the background, 
     def env(self):
         """The environment of every glab call. Nothing is saved, and glab's own login stays as it is."""
         if self.environment is None:
-            bot, parts = self.board.bot(), urlsplit(self.url)
+            bot, parts = '' if self.as_user else self.board.bot(), urlsplit(self.url)
             drop = REDIRECTS + (LOGINS if bot else ())
             env = {name: value for name, value in os.environ.items() if name not in drop}
             env.update(GITLAB_HOST=parts.netloc, GLAB_API_PROTOCOL=parts.scheme, GLAB_NO_PROMPT='1', NO_COLOR='1', GLAB_CHECK_UPDATE='false')
@@ -352,7 +389,7 @@ until then. If your host ends a command sooner, run the gate in the background, 
         except (OSError, ValueError):
             token = ''
         if not token or re.search(r'\s', token):
-            self.fail(self.forge.CONFIG, f'the bot {self.board.bot()} has no usable token in {path}; run /super-board onboard to issue one')
+            self.fail(self.forge.CONFIG, f'the bot {self.board.bot()} has no usable token in {path}; run /super-board onboard to issue one, or auth bot')
         return token
 
     def glab(self, arguments, data=None):
@@ -369,7 +406,7 @@ until then. If your host ends a command sooner, run the gate in the background, 
         answer = Answer(result.stdout, result.stderr)
         if not answer.status and re.search(r'x509|failed to verify certificate|certificate signed by', answer.stderr):
             self.fail(self.forge.CONFIG, f'the certificate of {self.url} is not trusted: {answer.stderr}\n'
-                      f'If your GitLab uses an internal CA, name its file: git config --global http.{self.url}/.sslCAInfo <file>')
+                      + self.name_the_authority())
         return answer
 
     def ask(self, arguments, data=None):
@@ -625,6 +662,24 @@ until then. If your host ends a command sooner, run the gate in the background, 
             self.fail(self.forge.CONFIG, f'the project {self.board.repo()} was renamed to {now}: set gitlab.project to the new path')
         return {'nameWithOwner': now, 'owner': {'login': now.rsplit('/', 1)[0]}, 'defaultBranchRef': {'name': project['default_branch']}}
 
+    def read_answer(self, path):
+        """What GitLab says to one GET, a refusal included: board inspect tells refusals apart."""
+        answer = self.ask([path])
+        if answer.passing():
+            raise Problem(answer.said())
+        return answer
+
+    def read_me(self):
+        """Who this login is, and its role number in the project. An admin of the instance needs no membership."""
+        me = self.one('user')
+        return me['username'], 50 if me.get('is_admin') else self.read_role(me['id'])
+
+    def read_role(self, user_id):
+        try:
+            return self.one(f'{self.path()}/members/all/{user_id}')['access_level']
+        except Missing:
+            return 0
+
     def auth_status(self, args):
         """Who glab works as. Not a required read: no halt file for a login that is missing."""
         try:
@@ -649,7 +704,7 @@ until then. If your host ends a command sooner, run the gate in the background, 
             level = self.one(f'{self.path()}/members/all/{users[0]["id"]}')['access_level']
         except Missing:
             return 'none'
-        return next((name for least, name in ((50, 'admin'), (40, 'maintain'), (30, 'write'), (20, 'triage'), (10, 'read')) if level >= least), 'none')
+        return role(level)
 
     def user_permission(self, args):
         return {'permission': self.read('permission', args.login)}
@@ -751,12 +806,268 @@ until then. If your host ends a command sooner, run the gate in the background, 
         if args.columns:
             return {'columns': self.read('columns'), 'ids': None}
         # The board is the project itself: it has no id and no title of its own.
-        return {'project': None} if args.title else {'id': None}
+        if args.title or args.id:
+            return {'project': None} if args.title else {'id': None}
+        return self.inspect(args)
+
+    def inspect(self, args):
+        """Everything a run needs from the network, and nothing is changed. Access is checked up to the first
+        failure, since the rest hangs on it; what is found after that comes back together. No halt file: no run
+        has begun."""
+        report = {'login': None, 'role': None, 'expires_at': None, 'merge_role': None, 'can_create_bot': None, 'problems': [], 'warnings': [], 'advice': []}
+
+        def bad(check, problem, fix=''):
+            report['problems'].append({'check': check, 'problem': problem, 'fix': fix})
+        try:
+            if self.inspect_access(report, bad) and not args.access:
+                self.inspect_board(report, bad)
+        except Problem as problem:
+            if 'glab auth login' in str(problem):  # glab knows this login, and its token is gone from the keyring
+                bad('login', f'glab has lost its login for {self.url}: {" ".join(str(problem).split())}', self.new_login())
+            else:
+                bad('answer', f'{self.url} did not answer as it should: {problem}', 'check gitlab.url and the network, then try again')
+        except self.forge.ForgeError as error:
+            bad('setup', str(error))
+        if report['problems']:
+            self.fail(self.forge.CONFIG, '\n'.join(f'{found["check"]}: {found["problem"]}' + (f'\n  fix: {found["fix"]}' if found['fix'] else '')
+                                                   for found in report['problems']), report)
+        return report
+
+    def look(self, name, *arguments):
+        """A read with its three tries, that never ends a run."""
+        return self.tries(name, arguments, lambda: None)
+
+    def verb(self, words):
+        config = self.board.config_file
+        return f'.claude/bin/super-board-forge.py {words}' + (f' --config {shlex.quote(str(config))}' if config else '')
+
+    def new_login(self):
+        """What to do when the login itself is the trouble."""
+        if self.board.bot():
+            return f'issue the bot a new token, with your own glab login: {self.verb("auth bot")}'
+        parts = urlsplit(self.url)
+        return f'the user runs: ! glab auth login --hostname {parts.netloc} --api-protocol {parts.scheme}, with a token of scope api'
+
+    def inspect_access(self, report, bad):
+        """The five checks of onboard step 2. True when all of them passed."""
+        bot = self.board.bot()
+        twins = [path.name for path in self.same_project()]
+        if twins:
+            return bad('config', f'{", ".join(twins)} and this config name the same GitLab project', 'keep one of them: one project has one board')
+        try:
+            said = subprocess.run(['glab', '--version'], capture_output=True, text=True, timeout=30).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            said = ''
+        if version(said) < GLAB:
+            return bad('glab', f'glab {dotted(GLAB)} or newer is needed, and this is {said.strip() or "none"}', 'install or update glab: https://gitlab.com/gitlab-org/cli#installation')
+        token = self.look('answer', 'personal_access_tokens/self')
+        if token.status == 401:
+            expired = 'expired' in token.text
+            return bad('login', f'the token of {bot or "your glab login"} for {self.url} {"has expired" if expired else "is missing, wrong or revoked"}', self.new_login())
+        value = token.json() if isinstance(token.json(), dict) else {}
+        # An OAuth login (glab auth login --web) has no token of this kind: 400. glab renews it by itself.
+        if token.status == 200:
+            report['expires_at'] = value.get('expires_at')
+        if (token.status == 200 and 'api' not in value.get('scopes', [])) or value.get('error') == 'insufficient_scope':
+            return bad('scope', 'the token has no scope api', self.new_login())
+        answer = self.look('answer', 'version')
+        found = answer.json().get('version') if answer.status == 200 and isinstance(answer.json(), dict) else None
+        if not found:
+            return bad('url', f'{self.url} does not answer like a GitLab: {answer.said()}', 'correct gitlab.url')
+        if version(found) < GITLAB:
+            return bad('gitlab', f'GitLab {dotted(GITLAB)} or newer is needed, and this is {found}', 'ask an admin of the instance to update it')
+        report['login'] = self.look('user')
+        if bot and report['login'].lower() != bot.lower():
+            return bad('identity', f'the token in {self.token_file()} is of {report["login"]}, but the config names {bot}',
+                       f'run /super-board onboard; {self.new_login()}')
+        project = self.look('answer', self.path())
+        if project.status in (403, 404):
+            return bad('project', f'{report["login"]} finds no project {self.board.repo()}: {project.said()}',
+                       self.join() if bot else 'correct gitlab.project, or ask a Maintainer to add you')
+        self.look('project')  # names the new path of a renamed project
+        _, level = self.look('me')
+        report.update(role=role(level), can_create_bot=level >= 40)
+        if level < 30:
+            return bad('role', f'{report["login"]} is less than a Developer in {self.board.repo()}', self.join() if bot else 'ask a Maintainer for the role Developer')
+        return True
+
+    def join(self, words='auth bot'):
+        return f'with your own glab login, a Maintainer: {self.verb(words)}'
+
+    def same_project(self):
+        """Other configs of this checkout for the same project. A staged copy of one has its name."""
+        mine, key = Path(self.board.config_file or '').name, self.forge.board_key(self.board.config)
+        paths = {path.name: path for folder in self.state_folders() for path in (folder / 'configs').glob('*.json')}
+        same = [path for _, path in sorted(paths.items()) if self.forge.board_key(self.forge.read_config(path)) == key]
+        return [path for path in same if path.name != mine] if mine else same[1:]
+
+    def state_folders(self):
+        """.claude/super-board of this checkout, and of the main one when this is a worktree."""
+        git = self.forge.git
+        top, common = git('rev-parse', '--show-toplevel'), git('rev-parse', '--path-format=absolute', '--git-common-dir')
+        return {Path(top or '.').resolve() / self.forge.STATE, (Path(common).parent if common else Path('.')).resolve() / self.forge.STATE}
+
+    def inspect_board(self, report, bad):
+        config, bot = self.board.config, self.board.bot()
+        has = {label['name'] for label in self.look('labels')}
+        lacks = [label for label in (*COLUMNS, DROPPED, *ROUTES) if label not in has]
+        if lacks:
+            bad('labels', f'the project has no label {", ".join(lacks)}', self.verb('board setup'))
+        (squash, method), page = self.look('settings'), f'{self.url}/{self.board.repo()}/-/settings/merge_requests'
+        if squash == 'never':
+            bad('squash', 'the project never squashes, and the gate lands each change as one commit', f'allow squashing at {page} ("Squash commits when merging")')
+        if method != 'merge':
+            report['advice'].append(f'the merge method is {method}: a change that falls behind its target must be rebased first, so cards may take longer. {page}')
+        base = config.get('base_branch')
+        if base:
+            least, (_, level) = self.look('least', base), self.look('me')
+            report['merge_role'] = role(least) if least else None
+            if (config.get('merge_policy') or {}).get('default') != 'human' and (not least or level < least):
+                raising = self.join('auth bot --maintainer') if bot and least == 40 else f'give {report["login"]} the role {NAMED[least]}' if least else None
+                bad('merge', f'{report["login"]} may not merge into {base}: ' + (f'it takes the role {NAMED[least]}' if least else 'its protection lets no role merge'),
+                    '; or '.join(filter(None, (raising, 'pick another base_branch', 'set merge_policy.default to "human"'))))
+        days = left(report['expires_at'])
+        if days is not None and days < SOON:
+            report['warnings'].append(f'the token of {report["login"]} ends on {report["expires_at"]}, in {days} days. '
+                                      + (f'While the board is stopped: {self.verb("auth renew")}' if bot else f'Make a new one, then {self.new_login()}'))
+        if bot:
+            # Only the bot pushes over HTTP with a token; a person pushes the way they always do.
+            result = self.git.run('ls-remote', 'origin', 'HEAD')
+            if result.returncode:
+                said = result.stderr.strip()
+                if re.search(r'certificate|SSL|TLS', said):
+                    bad('git', f'git does not trust the certificate of {self.url}: {said}', self.name_the_authority())
+                else:
+                    bad('git', f'the bot cannot use git over HTTP: {said}', 'ask an admin whether Git access over HTTP(S) is turned on')
+
+    def read_settings(self):
+        project = self.one(self.path())
+        return project['squash_option'], project['merge_method']
+
+    def name_the_authority(self):
+        return f'if your GitLab uses an internal CA, name its file: git config --global http.{self.url}/.sslCAInfo <file>'
+
+    # ── the bot ─────────────────────────────────────────────────────────
+    def act_as(self, user):
+        """Make the next calls with the user's own glab login, or as the bot."""
+        self.as_user, self.environment = user, None
+
+    def need_bot(self):
+        """Its username. These two verbs run while no board does: they need no halt file and leave none."""
+        self.board.best_effort = True
+        return self.board.bot() or self.fail(self.forge.USAGE, 'the config names no bot: set notifications.bot_identity to the username it gets, like '
+                                             + self.board.repo().rsplit('/', 1)[1].lower() + '-super-board')
+
+    def read_accounts(self):
+        return self.many(f'{self.path()}/service_accounts')
+
+    def auth_bot(self, args):
+        """The bot, its role and its token, each made only when it is not there."""
+        name = self.need_bot()
+        self.act_as(user=True)
+        me, level = self.read('me')
+        if level < 40:
+            self.fail(self.forge.CONFIG, f'only a Maintainer of {self.board.repo()} can set up its bot, and {me} is none. '
+                      'Without one, leave notifications.bot_identity empty: the board then works as you')
+        path, unknown = f'{self.path()}/service_accounts', 'unknown'
+        account = next((one for one in self.read('accounts') if one['username'].lower() == name.lower()), None)
+        created = not account
+        if created:
+            try:
+                account = self.write('POST', path, {'name': 'super-board', 'username': name}, unknown)
+            except self.forge.ForgeError as error:
+                if 'taken' not in str(error):
+                    raise
+                self.fail(self.forge.REFUSED, f'the username {name} is taken by an account that is not a bot of this project: put another one in notifications.bot_identity')
+        wanted, has = 40 if args.maintainer else 30, self.read('role', account['id'])
+        if not has:
+            self.write('POST', f'{self.path()}/members', {'user_id': account['id'], 'access_level': wanted}, unknown)
+        elif has < wanted:
+            self.write('PUT', f'{self.path()}/members/{account["id"]}', {'access_level': wanted}, unknown)
+        ends = self.good_token(account['username'])
+        if not ends:
+            with self.new_token() as keep:
+                ends = keep(self.write('POST', f'{path}/{account["id"]}/personal_access_tokens',
+                                       {'name': 'super-board', 'scopes': ['api'], 'expires_at': in_a_year()}, unknown))
+        return {'username': account['username'], 'created': created, 'role': role(max(has, wanted)), 'expires_at': ends, 'token_file': str(self.token_file())}
+
+    def good_token(self, name):
+        """When the token on this machine ends, if it is this bot's and good for a month more; else None."""
+        try:
+            self.act_as(user=False)
+            token = self.read('answer', 'personal_access_tokens/self')
+            if token.status == 200 and self.read('user').lower() == name.lower() and 'api' in token.json().get('scopes', []):
+                ends = token.json().get('expires_at')
+                days = left(ends)
+                return ends if days is not None and days >= SOON else None
+        except self.forge.ForgeError as error:
+            if error.code != self.forge.CONFIG:
+                raise
+        finally:
+            self.act_as(user=True)
+        return None
+
+    @contextmanager
+    def new_token(self):
+        """A place for a token, opened before GitLab is asked for one: a token that cannot be kept is lost."""
+        path = self.token_file()
+        try:
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            handle, new = tempfile.mkstemp(dir=path.parent)  # only its owner may read it
+        except OSError as error:
+            self.fail(self.forge.CONFIG, f'cannot write {path}: {error}. No token was asked for')
+
+        def keep(answer):
+            os.write(handle, f'{answer["token"]}\n'.encode())
+            os.fsync(handle)
+            os.replace(new, path)
+            return answer['expires_at']
+        try:
+            yield keep
+        finally:
+            os.close(handle)
+            Path(new).unlink(missing_ok=True)
+
+    def auth_renew(self, args):
+        """Trade the bot's token for a new one. GitLab ends the old one, and sending that once more would end
+        the new one as well: so nothing else may be using it, and it is gone from disk whatever happens."""
+        name = self.need_bot()
+        running = self.running()
+        if running:
+            self.fail(self.forge.REFUSED, f'the board is running ({running}); stop it with /super-board stop, then renew')
+        self.env()  # the old token, from here on only in memory
+        with self.new_token() as keep:
+            try:
+                ends = keep(self.deliver(['-X', 'POST', 'personal_access_tokens/self/rotate'], {'expires_at': in_a_year()}))
+            except self.forge.ForgeError as error:
+                if error.code == self.forge.CONFIG:
+                    self.fail(error.code, f'{error}. {self.new_login()}')
+                raise
+            except BaseException as error:
+                self.token_file().unlink(missing_ok=True)
+                if not isinstance(error, (Unclear, KeyError, OSError)):
+                    raise
+                self.fail(self.forge.REFUSED, f'it is not known whether GitLab renewed the token ({type(error).__name__}), so the old one was removed. {self.new_login()}')
+        return {'username': name, 'expires_at': ends, 'token_file': str(self.token_file())}
+
+    def running(self):
+        """What says that this board runs, or ''."""
+        for folder in sorted(self.state_folders()):
+            found = [path for path in sorted((folder / 'inflight').glob('*')) if path.is_file() and path.name[0] != '.'] + [folder / 'codex-wave.pid']
+            if found[0].exists():
+                return f'{found[0]} exists; if no run is left, remove it'
+        if self.board.config.get('worker_backend') == 'claude-p':  # between two cards it leaves no file
+            try:
+                if subprocess.run(['pgrep', '-f', r'super-board-run\.sh'], capture_output=True).returncode == 0:
+                    return 'super-board-run.sh is at work'
+            except OSError:
+                pass
+        return ''
 
     def board_setup(self, args):
         """Labels first, then the board that shows them. What is there stays as it is."""
         made, labels = [], {label['name']: label['id'] for label in self.read('labels')}
-        for name, color in {**dict(zip(COLUMNS, COLORS)), DROPPED: '#868686'}.items():
+        for name, color in {**dict(zip(COLUMNS, COLORS)), DROPPED: '#868686', **ROUTES}.items():
             if name not in labels:
                 labels[name] = self.write('POST', f'{self.path()}/labels', {'name': name, 'color': color}, f'Label outcome unknown for {name}; inspect before retrying')['id']
                 made.append(f'label {name}')
@@ -1165,14 +1476,17 @@ until then. If your host ends a command sooner, run the gate in the background, 
 
     def read_approvers(self, number):
         path = f'{self.path()}/merge_requests/{number}'
-        target = self.one(path)['target_branch']
-        rules = [rule for rule in self.many(f'{self.path()}/protected_branches') if covers(rule['name'], target)]
+        least = self.read_least(self.one(path)['target_branch'])
+        return {'roles': [name for level, name in ROLES.items() if least and level >= least],
+                'pressed': [entry['user']['username'] for entry in self.one(f'{path}/approvals')['approved_by']]}
+
+    def read_least(self, branch):
+        """The lowest role number that may merge into a branch, or None when no role may."""
+        rules = [rule for rule in self.many(f'{self.path()}/protected_branches') if covers(rule['name'], branch)]
         # Of several rules GitLab applies the most open one, and who may push may merge.
         levels = [entry['access_level'] for rule in rules for entry in rule['merge_access_levels'] + rule['push_access_levels']
                   if not any(entry.get(who) for who in ('deploy_key_id', 'user_id', 'group_id')) and 0 < (entry['access_level'] or 0) <= 50] if rules else [30]
-        least = max(30, min(levels)) if levels else None
-        return {'roles': [name for level, name in ((30, 'write'), (40, 'maintain'), (50, 'admin')) if least and level >= least],
-                'pressed': [entry['user']['username'] for entry in self.one(f'{path}/approvals')['approved_by']]}
+        return max(30, min(levels)) if levels else None
 
     def approvers(self, args):
         """Not a verb: the roles whose done counts for this change, and who pressed Approve, which never does."""

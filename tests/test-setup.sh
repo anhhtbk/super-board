@@ -370,4 +370,16 @@ lab b 'https://user:s3cret@gitlab.test' group/other; labcheck --text
 echo "$OUT" | grep -q '✗ .*b.json' || fail "a bad address is an error: $OUT"
 case "$OUT" in *s3cret*) fail "the address must not be echoed" ;; esac
 
-echo "PASS: test-setup.sh (15 scenarios)"
+
+# 16 — a new GitLab board has no config yet: onboard says so with --forge, and is told of the lock.
+rm "$C"/*.json; glab 1.138.9; labcheck
+[ "$RC" = 1 ] && echo "$OUT" | q '([.needs[].name] | index("gh") and (index("glab") | not)) and .verification == {}' || fail "without --forge a new board is on GitHub: $OUT"
+labcheck --forge gitlab
+[ "$RC" = 66 ] || fail "a new GitLab board is locked: want 66, got $RC"
+echo "$OUT" | q '([.needs[].name] | index("glab") and (index("gh") | not)) and (.verification["the new board"] | test("not fully supported yet"))' || fail "a new GitLab board: $OUT"
+SB_UNFINISHED_GITLAB=1 labcheck --forge gitlab
+[ "$RC" = 1 ] && echo "$OUT" | q '.verification == {}' || fail "past the lock nothing is said about missing verify_commands: $OUT"
+labcheck --forge gitea
+[ "$RC" != 0 ] && [ "$RC" != 1 ] && [ "$RC" != 66 ] || fail "an unknown forge is a usage error, got $RC"
+
+echo "PASS: test-setup.sh (16 scenarios)"

@@ -308,6 +308,8 @@ class Adapter:
         return str(owner), str(number)
 
     def board_inspect(self, args):
+        if not (args.columns or args.id or args.title):
+            self.fail(self.forge.USAGE, 'board inspect takes one of --columns, --id, --title on GitHub; the full check is for GitLab')
         if args.title:
             return {'project': self.board_titled(args.title, args.owner or self.project()[0])}
         if args.id:
