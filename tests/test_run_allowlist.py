@@ -4,6 +4,7 @@
 Onboard writes the base list from run-workflow.md -> "Mid-run permission prompts", so a
 script missing there stalls a fresh install on a prompt (and a headless run never starts).
 """
+import importlib.util
 import re
 import sys
 from pathlib import Path
@@ -20,8 +21,15 @@ CALLERS = [
 # Not on the base list on purpose: the legacy dispatcher is spawned by the user, and the
 # merge gate is offered with the merge lines (onboard -> Permissions), listed below the base.
 EXEMPT = {"super-board-run.sh"}
+FORGE = "super-board-forge.py"
+# Verbs a skill uses only when a person runs it outside the board, where asking is fine.
+STANDALONE = {"super-build": {"board inspect", "label ensure"}, "super-qa": {"board inspect"}}
 REF = re.compile(r"(?:(bash|python3|source) )?\.claude/bin/([A-Za-z0-9_-]+\.(?:sh|py))")
 RULE = re.compile(r'"(Bash\([^"]*\))"')
+
+spec = importlib.util.spec_from_file_location("forge", ROOT / "scripts" / FORGE)
+forge_module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(forge_module)
 
 failures = []
 
@@ -51,14 +59,31 @@ for path in CALLERS:
     for form, script in set(REF.findall(path.read_text())):
         if script in EXEMPT:
             continue
+        if script == FORGE:  # one rule per verb, checked below
+            check(not form, f"{path.relative_to(ROOT)} calls {FORGE} through {form}; the rules only match it by its path")
+            continue
         pool = rules if script == "super-board-merge-gate.sh" else base_rules
         check(covered(script, form or None, pool),
               f"{path.relative_to(ROOT)} calls {(form + ' ') if form else ''}.claude/bin/{script}"
               " but the run allowlist has no rule for it")
 
-for rule in ("Bash(python3 .claude/bin/super-board-github-read.py:*)",
-             "Bash(.claude/bin/super-board-github-read.py:*)"):
-    check(rule in base_rules, f"base allowlist misses {rule}")
+# The forge module: a rule per verb, so "change merge" stays with the merge lines and
+# making or renewing the bot's key is never allowed without asking.
+forge = forge_module.VERBS
+allowed = {m.group(1) for m in (re.fullmatch(rf"Bash\(\.claude/bin/{re.escape(FORGE)} ([^:]*):\*\)", rule) for rule in base_rules) if m}
+check(allowed <= set(forge), f"base allowlist names verbs that do not exist: {sorted(allowed - set(forge))}")
+for rule in rules:
+    check(FORGE not in rule or re.search(rf"{re.escape(FORGE)} [a-z]+ [a-z-]+:\*", rule), f"{rule} allows more than one verb")
+check("change merge" not in allowed, "change merge belongs to the merge lines, not the base list")
+check(f"Bash(.claude/bin/{FORGE} change merge:*)" in rules, "the merge lines miss change merge")
+for verb in ("auth bot", "auth renew", "change prune", "run halt"):
+    check(verb not in allowed, f"{verb} must ask first")
+for lane, verbs in forge_module.LANES.items():
+    check(set(verbs) <= allowed, f"the {lane} lane uses verbs with no rule: {sorted(set(verbs) - allowed)}")
+for path in CALLERS:
+    used = {verb for verb in re.findall(rf"{re.escape(FORGE)} ([a-z]+ [a-z-]+)", path.read_text()) if verb in forge}
+    missing = used - allowed - {"change merge"} - STANDALONE.get(path.parent.name, set())
+    check(not missing, f"{path.relative_to(ROOT)} uses verbs with no rule: {sorted(missing)}")
 
 check(re.search(r'claude -p "/super-board run"', section) is not None,
       "run-workflow.md must say whether claude -p \"/super-board run\" is supported")

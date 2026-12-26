@@ -54,9 +54,9 @@ This board is the durable, machine-readable state for the loop. `docs/super-qa/q
 
 Resolution order (used by `scripts/super-qa-file-bug.sh` and the orchestrator):
 
-1. If `SUPER_QA_PROJECT_TITLE` is set, query `gh project list --owner $SUPER_QA_PROJECT_OWNER --format json` and pick the project whose title matches (case-insensitive).
+1. If `SUPER_QA_PROJECT_TITLE` is set, look it up with `.claude/bin/super-board-forge.py board inspect --title "$SUPER_QA_PROJECT_TITLE" --owner "$SUPER_QA_PROJECT_OWNER"` (case-insensitive).
 2. Otherwise default to title `Super Ultimate QA`.
-3. Owner defaults to `$(gh repo view --json owner -q .owner.login)` or `SUPER_QA_PROJECT_OWNER` if set.
+3. Owner is `SUPER_QA_PROJECT_OWNER`, or the repo's owner (`repo get --live --fields owner`) when unset.
 
 If no matching project exists, the loop halts with a one-line error and instructs the operator to create one. Do not silently fall back to the repo's primary project — column semantics differ.
 
@@ -186,10 +186,10 @@ The `iteration-N.md` Section 3 is the per-iter audit (with `gh_issue: <N>` back-
 
 **Triage all loop-filed findings:**
 ```bash
-gh issue list -l source:qa --state open
+.claude/bin/super-board-forge.py issue list --label source:qa --state open
 ```
 
-This is a carved exception to the project rule "ask before `gh issue create`": the loop is autonomous and unattended, so it is authorized to auto-file — but ONLY with the clear `source:qa` label and the evidence template below.
+This is a carved exception to the project rule "ask before creating an issue": the loop is autonomous and unattended, so it is authorized to auto-file — but ONLY with the clear `source:qa` label and the evidence template below.
 
 ### Required issue body template
 
@@ -517,7 +517,7 @@ QA's one security check. Run it on every PR, not only on security labels; with n
 (a `qa` card with no diff), say `pr-security-review: no diff` on the `Did:` line.
 
 1. Load `pr-security-review` and follow it on the PR's diff against its base branch
-   (`gh pr view <PR> --json baseRefName`). It runs in this lane, not in a sub-agent: it
+   (`change get <PR> --fields baseRefName`). It runs in this lane, not in a sub-agent: it
    launches its own finding and false-positive sub-tasks.
 2. Each finding it keeps is a QA failure, filed the normal way: one `❌ Not done` line
    (`security: <category> — <one line> · <file:line>`), one `[builder]` PR thread on that
@@ -641,7 +641,7 @@ shipped code.
 
 When invoked by super-board (env `SUPER_BOARD_RUN=1` or invocation contains "super-board run"):
 
-- **GitHub budget** — every "move card" is `.claude/bin/super-board-card.sh --config <cfg> move <N> <Status>` (1 GraphQL point; `gh project item-list` / `field-list` cost ~100–200). Comments, labels and PR reads go over REST; [rate-limit-etiquette.md](../super-board/references/rate-limit-etiquette.md) → "Price list" has the calls.
+- **Forge calls** — every read and write goes through `.claude/bin/super-board-forge.py <verb> … --config <cfg>`, never the forge's own CLI. `help --lane qa --config <cfg>` prints this lane's verbs and exit codes; every "move card" is `card move <N> <Status>`. Budget: [rate-limit-etiquette.md](../super-board/references/rate-limit-etiquette.md).
 
 ### State protocol (same as super-build)
 - Read from issue + PR comments + PR review threads.
@@ -663,7 +663,7 @@ for affected selection, host readiness, real assertions and fresh proof.
 3b. Run the **Test-gap check** (above) against the Builder's diff; its High gaps join the plan.
 3c. Run the **Security pass** (above) on the PR's diff. Any kept finding → Fail (step 7).
 4. Run tests. Capture evidence to `docs/super-board/runs/issue-<N>-qa-v<N>/`. **For any UI-affecting issue, capture at least one screenshot per AC** (Playwright `page.screenshot` or `browse --screenshot`). Save with descriptive names: `ac1-<short-desc>.png`, not `screenshot1.png`.
-5. **Commit the evidence directory** to the issue branch alongside test files (`git add docs/super-board/runs/issue-<N>-qa-v<N>/ && git commit && git push`). This is non-optional — without it, the inline image markdown in the issue comment won't render on GitHub.
+5. **Commit the evidence directory** to the issue branch alongside test files (`git add docs/super-board/runs/issue-<N>-qa-v<N>/ && git commit`, then `change push`). This is non-optional — without it, the inline images in the issue comment won't render.
 6. **Pass** → tick the PR's `ac` block with proof lines, write `visual` for UI, append a `history` row, rewrite `status` (`super-board-pr-body.sh`) → `[qa] [report] ✅` PR comment with results + evidence path → **issue comment with screenshot evidence** (see "Issue-comment evidence format" below) → move QA → Review. Clean up worktree.
 7. **Fail** → leave failing ACs unchecked with the reason, append a `history` row, rewrite `status` → `[qa] [report] ❌` PR comment with per-AC expected/actual + repro file:line + evidence path + "what fixed should look like" → issue comment with the failure screenshots → increment rebuild counter → move QA → Ready (label `loop:rebuild-N`). Clean up worktree.
 
@@ -699,8 +699,8 @@ The Tester's issue comment is the user's primary visibility into "is this actual
 **The canonical template lives in `.claude/skills/super-board/references/run.md` → "Screenshot embed format" (right after Tester first pass).** Do not duplicate it here; both lanes (super-board Tester + standalone super-qa) follow that exact format. Summary of rules workers must obey:
 
 - Capture screenshots at the standard viewports for UI ACs: **desktop 1920×1080, tablet 1024×768, mobile 375×667**.
-- Commit the screenshots to the issue branch and push *before* writing the comment — inline image URLs won't render unless the file is on GitHub.
-- Use the `https://github.com/<OWNER>/<REPO>/raw/<SHA>/...` URL form, `<SHA>` = the commit that added the screenshots, so images keep rendering after the branch is deleted on merge. Resolve `<OWNER>/<REPO>` from `git remote get-url origin`.
+- Commit the screenshots to the issue branch and push *before* writing the comment — inline image URLs won't render unless the file is pushed.
+- Get each image URL from `repo raw-url <path>... --sha <SHA>`, `<SHA>` = the commit that added the screenshots, so images keep rendering after the branch is deleted on merge. Never write the URL by hand.
 - Embed the same screenshots in BOTH the PR timeline comment AND the issue comment — the issue page is the user's primary view.
 - Name the evidence folder once (`runs/issue-<N>-qa-v<V>/`) — no file lists.
 - For non-visual ACs (API tests, migration SQL), skip the screenshot table but keep the evidence-path line. State the omission explicitly so the user knows it was intentional.
@@ -709,10 +709,10 @@ The Tester's issue comment is the user's primary visibility into "is this actual
 
 ### Lifecycle (Tester, rebuild — when Reviewer bounced for [qa] thread fixes)
 1. Read PR review threads; filter `[qa]` prefix.
-2. For each unresolved `[qa]` thread: apply fix to test files → resolve thread via `gh api graphql resolveReviewThread`.
+2. For each unresolved `[qa]` thread: apply fix to test files → push → resolve it with `change resolve <PR> <thread-id>`.
 3. Re-run full test suite for the ticket.
 4. Save evidence to `runs/issue-<N>-qa-v<N+1>/`.
-5. Commit + push. Verify ALL `[qa]` threads resolved.
+5. Commit + `change push`. Verify ALL `[qa]` threads resolved.
 6. Update the PR's `ac`, `history`, `status` blocks; post `[qa] [report]` PR + issue comments (writing-standard.md § 4). Move QA → Review.
 
 ### Failure → `root-cause-hash:` line required

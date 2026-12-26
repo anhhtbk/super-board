@@ -42,32 +42,31 @@ merge gate with `--expect-head <reviewed-SHA>` and verify landing per `run.md`.
 Concurrent reviews share that gate's merge mutex. Network and repo/git-dir writes
 use the lane launcher's sandbox settings, including an external submodule git dir.
 
-## Required GitHub evidence and a paused run
+## Required evidence and a paused run
 
-Required reads use `.claude/bin/super-board-github-read.py --kind <shape> -- <gh args>`.
-Three total attempts means the first attempt plus two retries of that same read;
-unrelated successful calls do not reset its failures. Invalid GraphQL queries,
+Every call to the forge goes through `.claude/bin/super-board-forge.py <verb> <arguments>
+--config <config-path>`; below, a verb alone means that call. A required read makes
+three total attempts: the first plus two retries of that same read;
+unrelated successful calls do not reset its failures. Invalid queries,
 authentication, and permission errors stop immediately. Do not retry mutations.
-A payload that misses an agent-facing `--kind` shape (`READ_SHAPES` in
-`workflows/super-board-wave.js`) exits 64 for that call only, printing the valid
-form; it never halts the run. Fixed-command scripts set `SB_GITHUB_READ_STRICT=1`.
+A verb called wrongly exits 64 and sends nothing; it never halts the run. Fix the call.
 
-Exit **79**, a workflow result with `halted: true`, or a failed `--check` ends this
-run. Check the helper's `--check` before claims, board/comment writes, each new
+Exit **79**, a workflow result with `halted: true`, or a failed `run check` ends this
+run. Call `run check` before claims, board/comment writes, each new
 lane/wave, and all migration/merge steps. The marker is shared through the main
 checkout's `.claude/super-board/github-halt.json`, including linked worktrees (a
 submodule keeps it in its own git dir: `<git-common-dir>/super-board/`).
 Cancel active workflow agents using local workflow controls (Codex: stop the background wave task); do not launch more
 lanes. Already-running agents stop at their next checkpoint; this is not an
 instantaneous process-wide kill. Preserve worktrees, claims, card statuses, and
-approval evidence. Do not move cards to Done/Blocked or release claims using an
-unavailable GitHub API. Report the local saved reason and what remains in flight.
+approval evidence. Do not move cards to Done/Blocked or release claims while the
+forge is unavailable. Report the local saved reason and what remains in flight.
 
-After fixing access or the invalid query, explicitly resume with the helper's
-`--resume`. It rechecks the failed read before clearing the marker and archives
+After fixing access or the invalid query, explicitly resume with `run resume`. It rechecks the failed read before clearing the marker and archives
 the original reason. Failed recovery leaves the pause intact. When the caller's
 query was corrected or PR metadata changed, supply its current read explicitly:
-`--resume --kind <same-shape> [--meta <fresh-meta.json>] -- <corrected gh read args>`.
+`run resume --kind <same-shape> [--meta <fresh-meta.json>] -- <corrected read args>`
+(the halt record names the shape and the failed read).
 The replacement must pass the same evidence validator; the broken saved query
 is retained in the archived record. This is a read-only recovery check. An uncertain write
 has no automatic recovery probe: inspect the remote outcome first, then archive
@@ -122,7 +121,7 @@ Run the same preconditions as `run.md` §Preconditions, minus PID checks:
 6. Crash-recovery sweep (the workflow backend's equivalent of the legacy
    reaper): with no wave running, strip `bot_identity` from any
    Review/QA/Ready/Building card that still carries it
-   (`gh issue edit <n> --remove-assignee <bot_identity>`). A crashed
+   (`.claude/bin/super-board-forge.py issue release <n>`). A crashed
    orchestrator releases nothing — leaked assignees make the planner skip
    those cards forever and the board silently stops draining.
 7. Database reach: for every env in `migrations.allowed_envs` with a command, run its read-only
@@ -135,13 +134,10 @@ Run the same preconditions as `run.md` §Preconditions, minus PID checks:
 
 Repeat until a done condition or halt gate fires:
 
-1. **Rate guard** — `sb_gh_guard_check 200` (super-board-gh-guard.sh; `gh api rate_limit` misreports GraphQL); if GraphQL remaining < 200, wait for
-   reset (same thresholds as run.md). A failing `gh` call outranks the reading:
-   right after a reset the REST reading has shown 4999 while calls still failed.
-   With GraphQL dry, the orchestrator's own writes go over REST, a separate
-   quota: `gh api repos/<o>/<r>/issues/<n>/comments -f body=…` for a comment,
-   `gh api -X DELETE repos/<o>/<r>/issues/<n>/assignees -f 'assignees[]=<bot>'`
-   to release a claim. Board moves have no REST route; they wait for the reset.
+1. **Rate guard** — `.claude/bin/super-board-forge.py run guard 200`: when the quota is nearly
+   gone it waits for the reset (same threshold as run.md). A call that fails on the limit
+   outranks its reading. What still works while the quota is dry: `forge/github.md` →
+   "The hourly budget".
    **Usage guard** (Claude waves only; skip for `--codex`, explicit or host-switched) — `bash .claude/bin/super-board-usage.sh check --config <config-path>`
    (Claude 5-hour and weekly plan usage; threshold `usage_pause_pct`, default 95):
    - exit 0 → launch.
@@ -180,17 +176,16 @@ Repeat until a done condition or halt gate fires:
 2. **Plan the wave** —
    `bash .claude/bin/super-board-wave-plan.sh --config <config-path>` →
    Exit 9 is a verification-readiness halt: preserve work and claims, repair the
-   owning project's `verify_commands`, then restart explicitly. No GitHub recovery probe,
+   owning project's `verify_commands`, then restart explicitly. No evidence recovery probe,
    rebase, Build bounce, or automatic retry.
    **Skill readiness before any wave writes.** Hydrate every selected issue body
-   read-only with `.claude/bin/super-board-github-read.py --kind issue -- issue
-   view <N> --json number,title,body`. Keep number, status, labels and literal body
+   read-only with `.claude/bin/super-board-forge.py issue get <N> --fields number,title,body`. Keep number, status, labels and literal body
    in a JSON array file. Run `python3 .claude/bin/super-board-skills-ready.py
    --root <repo-root> --host <claude|codex> --cards <cards.json>` for the actual
    worker host before sweep/resume/refresh/flag/stranded actions or Claim.
    Exit 10 names missing helpers: halt, preserve all state, repair the exact
    visible skill files and restart explicitly. Exit 64 means invalid input.
-   GitHub hydration failure follows the existing exit-79 read policy.
+   A failed read follows the exit-79 policy above.
    Empty selection checks no unused helpers. Repeat with the new host before
    usage fallback; Claude availability never proves Codex availability.
    Pass hydrated bodies into the wave. Workers recheck their lane before writes
@@ -237,12 +232,11 @@ Repeat until a done condition or halt gate fires:
    after a wave that hit the hourly limit. If `cards` is empty and
    Building/QA/Review counts are 0 → done. If empty but cards sit in Blocked
    only → report and stop. This is unfinished work, not a completed-run calibration trigger.
-3. **Claim** — for each card, `gh issue edit <n> --add-assignee <bot_identity>`,
-   then VERIFY: re-read assignees (`gh issue view <n> --json assignees`) and
-   proceed only if the list is exactly `[<bot_identity>]`. Adding an assignee
-   does NOT fail when someone else already claimed (issues accept up to 10
-   assignees), so the add alone is not a mutex — on any other assignee set,
-   remove own assignee and skip the card (race lost). Skipped when
+3. **Claim** — for each card, `.claude/bin/super-board-forge.py issue claim <n>`. It assigns
+   `bot_identity`, reads the assignees back, and wins only when the bot is alone:
+   adding an assignee does NOT fail when someone else already claimed, so the add
+   alone is not a mutex. Exit 0 → proceed. Exit 11 → race lost, own name already
+   taken off; skip the card. Exit 79 → unclear; stop as above. It does nothing when
    bot_identity is unset — accepted single-orchestrator risk: without it
    there is no cross-session claim at all, so never run two orchestrators
    (or /loop re-entries) against the same board without bot_identity.
@@ -259,12 +253,12 @@ Repeat until a done condition or halt gate fires:
    otherwise (sonnet/opus/session — the default). A `model_tier` key in the
    config sets the default; an explicit flag wins over config.
 5. **Reconcile** (when the run completes) — read the returned `cards`
-   summary. If `halted: true`, any card is `halted`, or the GitHub helper's `--check`
+   summary. If `halted: true`, any card is `halted`, or `run check`
    fails, preserve claims and stop. For verification-readiness (exit 9), repair
-   `verify_commands` and restart explicitly; do not invoke GitHub evidence recovery.
-   For a GitHub read halt, follow "Required GitHub evidence" above. Otherwise,
+   `verify_commands` and restart explicitly; do not invoke evidence recovery.
+   For a read halt, follow "Required evidence" above. Otherwise,
    for EVERY card in the wave, release the assignee
-   (`gh issue edit <n> --remove-assignee <bot_identity>`, idempotent).
+   (`.claude/bin/super-board-forge.py issue release <n>`, idempotent).
    Append one line per card to the run manifest
    `docs/super-board/runs/<date>-<slug>.md`:
    `| #N | <lanesRun> | <finalStatus> | <column> | <detail> |`.
@@ -312,7 +306,7 @@ reported as skipped and does not change the completed product work.
 - Stop: `x` on the run in `/workflows` (or TaskStop), then release assignees
   for in-flight cards and post "stopped mid-flight" comments (same protocol
   as `references/stop.md`). Remove `.claude/super-board/inflight/workflow-wave.lock`.
-- Codex stop: with GitHub available, run `bash .claude/bin/super-board-stop.sh <slug>`; it validates the wave PID and allows SIGTERM to cancel child lanes before releasing claims. Apply the same claim/comment/lock protocol to ALL selected claimed cards, including queued cards. During a GitHub halt, send SIGTERM only to the verified wave PID, wait for child cancellation, and preserve claims without GitHub writes.
+- Codex stop: with the forge available, run `bash .claude/bin/super-board-stop.sh <slug>`; it validates the wave PID and allows SIGTERM to cancel child lanes before releasing claims. Apply the same claim/comment/lock protocol to ALL selected claimed cards, including queued cards. During a read halt, send SIGTERM only to the verified wave PID, wait for child cancellation, and preserve claims without forge writes.
 - Resume: just run again — board state is the only state. A workflow stopped
   mid-wave can also be resumed in-session via `resumeFromRunId` (completed
   lane agents return cached results).
@@ -327,18 +321,27 @@ Lane agents inherit the session allowlist and run in acceptEdits. Add these
 to your project's `.claude/settings.json` → `permissions.allow` so waves
 don't stall on prompts:
 
-    "Bash(gh issue view:*)", "Bash(gh issue edit:*)", "Bash(gh issue comment:*)",
-    "Bash(gh pr view:*)", "Bash(gh pr diff:*)", "Bash(gh pr checks:*)", "Bash(gh pr comment:*)",
-    "Bash(gh pr create:*)", "Bash(gh pr ready:*)", "Bash(gh project item-edit:*)",
-    "Bash(gh project item-list:*)", "Bash(gh api:*)", "Bash(git worktree:*)",
-    "Bash(.claude/bin/super-board-card.sh:*)",
+    "Bash(.claude/bin/super-board-forge.py run check:*)", "Bash(.claude/bin/super-board-forge.py run guard:*)",
+    "Bash(.claude/bin/super-board-forge.py run quota:*)", "Bash(.claude/bin/super-board-forge.py run resume:*)",
+    "Bash(.claude/bin/super-board-forge.py auth status:*)", "Bash(.claude/bin/super-board-forge.py help --lane:*)",
+    "Bash(.claude/bin/super-board-forge.py repo get:*)", "Bash(.claude/bin/super-board-forge.py repo raw-url:*)",
+    "Bash(.claude/bin/super-board-forge.py card list:*)", "Bash(.claude/bin/super-board-forge.py card status:*)",
+    "Bash(.claude/bin/super-board-forge.py card move:*)", "Bash(.claude/bin/super-board-forge.py issue get:*)",
+    "Bash(.claude/bin/super-board-forge.py issue list:*)", "Bash(.claude/bin/super-board-forge.py issue comments:*)",
+    "Bash(.claude/bin/super-board-forge.py issue comment:*)", "Bash(.claude/bin/super-board-forge.py issue label:*)",
+    "Bash(.claude/bin/super-board-forge.py issue claim:*)", "Bash(.claude/bin/super-board-forge.py issue release:*)",
+    "Bash(.claude/bin/super-board-forge.py issue close:*)", "Bash(.claude/bin/super-board-forge.py change get:*)",
+    "Bash(.claude/bin/super-board-forge.py change list:*)", "Bash(.claude/bin/super-board-forge.py change diff:*)",
+    "Bash(.claude/bin/super-board-forge.py change threads:*)", "Bash(.claude/bin/super-board-forge.py change comment:*)",
+    "Bash(.claude/bin/super-board-forge.py change note:*)", "Bash(.claude/bin/super-board-forge.py change resolve:*)",
+    "Bash(.claude/bin/super-board-forge.py change create:*)", "Bash(.claude/bin/super-board-forge.py change ready:*)",
+    "Bash(.claude/bin/super-board-forge.py change push:*)",
+    "Bash(git worktree:*)",
     "Bash(git checkout:*)", "Bash(git add:*)", "Bash(git commit:*)",
-    "Bash(git push:*)", "Bash(git pull:*)", "Bash(git fetch:*)", "Bash(git blame:*)",
+    "Bash(git pull:*)", "Bash(git fetch:*)", "Bash(git blame:*)",
     "Bash(mkdir:*)", "Bash(pgrep:*)", "Bash(node --check:*)",
     "Bash(bash .claude/bin/super-board-wave-plan.sh:*)",
     "Bash(bash .claude/bin/super-board-preflight.sh:*)",
-    "Bash(python3 .claude/bin/super-board-github-read.py:*)",
-    "Bash(.claude/bin/super-board-github-read.py:*)",
     "Bash(python3 .claude/bin/super-board-verification-ready.py:*)",
     "Bash(python3 .claude/bin/super-board-skills-ready.py:*)",
     "Bash(bash .claude/bin/super-board-usage.sh:*)",
@@ -346,13 +349,15 @@ don't stall on prompts:
     "Bash(bash .claude/bin/super-board-codex-lane.sh:*)",
     "Bash(bash .claude/bin/super-board-codex-wave.sh:*)",
     "Bash(bash .claude/bin/super-board-host.sh:*)",
-    "Bash(bash .claude/bin/super-board-pr-body.sh:*)", "Bash(gh pr edit:*)",
+    "Bash(bash .claude/bin/super-board-pr-body.sh:*)",
     "Bash(bash .claude/bin/super-board-stop.sh:*)",
     plus your project's test runners (e.g. "Bash(npm test:*)", "Bash(npx playwright:*)").
 
 `tests/test_run_allowlist.py` fails when pre-flight or a lane calls a `.claude/bin`
-script this list does not cover. The read helper is listed in both forms: scripts call
-`python3 .claude/bin/super-board-github-read.py`, lane prompts call it directly.
+script or a forge verb this list does not cover. The forge module gets one rule per verb and is
+called in one form only, `.claude/bin/super-board-forge.py <verb>`: a rule for the whole script would
+let every worker merge. `change merge` is with the merge lines below; `auth bot` and `auth renew`
+are for a person and are never allowed here. Rules of an older install stay as they are.
 
 **Headless runs (`claude -p "/super-board run"`).** Supported only where Claude Code may
 write the project's `.claude/` folder without a prompt. `.claude/` is a protected path:
@@ -371,7 +376,8 @@ Merging is NOT in the base list. On a board whose `merge_policy.default` is
 `"auto"`, `super-board onboard` offers the merge lines as a diff to approve
 up front (onboard → Permissions), so the first overnight run does not stall:
 
-    "Bash(bash .claude/bin/super-board-merge-gate.sh:*)", "Bash(gh pr merge:*)",
+    "Bash(bash .claude/bin/super-board-merge-gate.sh:*)",
+    "Bash(.claude/bin/super-board-forge.py change merge:*)",
     plus one line per configured migrate command in `migrations.commands`
     for the envs in `migrations.allowed_envs`.
 
@@ -384,14 +390,14 @@ the policy. Pair auto-merge with a non-production `base_branch`.
 > **Read this before starting an overnight wave (issue #9).** The two settings
 > interact, and the failure is silent. A board configured
 > `"human_approves_merge": false` and `merge_policy.default: "auto"`, processing
-> otherwise ungated PRs **without** `"Bash(gh pr merge:*)"` allowed, will build,
+> otherwise ungated PRs **without** the merge lines allowed, will build,
 > test and review cards all night and land **nothing** —
 > each Reviewer stalls on an approval prompt nobody is there to click, and the
 > card returns to Review to be re-reviewed on the next wave.
 >
 > Pick one deliberately:
 >
-> | Intent | Configuration | Allowlist `gh pr merge` | Reviewer's terminal state |
+> | Intent | Configuration | Merge lines allowed | Reviewer's terminal state |
 > | --- | --- | --- | --- |
 > | Attended — approve each merge command | `human_approves_merge: false`, `merge_policy.default: "auto"` | no | pauses on a tool permission prompt |
 > | Unattended auto-merge | `human_approves_merge: false`, `merge_policy.default: "auto"` | **yes** | card → Done after confirmed merge; configured human gates → 🙋 Blocked |

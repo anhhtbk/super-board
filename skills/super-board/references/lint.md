@@ -6,8 +6,8 @@
 **Purpose:** clarify issues so a headless worker won't hallucinate. Every
 active-pipeline issue must have testable acceptance criteria.
 
-All clarifications are saved to GitHub via `gh issue edit` /
-`gh issue comment` — **no local file writes** during the per-issue loop.
+All clarifications are saved on the issue via
+`.claude/bin/super-board-forge.py issue edit` / `issue comment` — **no local file writes** during the per-issue loop.
 The only local artifact this verb produces is
 `docs/super-board/pre-flight.md` in Phase 6.
 
@@ -226,7 +226,7 @@ Sub-agent scans all linted issues + PROJECT.md to extract operational requiremen
    [ ] Stripe test secret key (issue #31)
 
 🛠  Tools the loop will need:
-   [✓] gh CLI authenticated (verified)
+   [✓] Forge login works: `super-board-forge.py auth status` (verified)
    [ ] Playwright Chromium → run: `npx playwright install chromium`
    [✓] Node 20+ (verified)
 

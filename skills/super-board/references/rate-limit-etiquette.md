@@ -1,102 +1,52 @@
 # Worker rate-limit etiquette
 
-The dispatcher's `gh_rate_guard` only protects the dispatcher's own ticks. Workers (Builder / Tester / Reviewer) run as independent `claude -p` sessions and **share the same gh-auth token bucket** — 5000 GraphQL points/hr for a PAT, 15000/hr for a GitHub App. The #381 worker storm (2026-05-21) drained the bucket because nothing in the worker contract told workers to watch the quota.
+The dispatcher's rate guard only protects the dispatcher's own ticks. Workers (Builder / Tester / Reviewer) run as independent sessions and **share one login and its limits** with each other and with the person.
 
-This file is the worker-side contract. Every worker MUST follow it.
+This file is the worker-side contract. Every worker MUST follow it. What the limits are, and what each verb costs, is in the notes of your board's forge: `forge/github.md` → "The hourly budget". `help --lane <lane>` names the file to read.
 
-## Price list
+## Rules
 
-GraphQL is charged in points, not requests: a query's cost is the nodes it
-*could* return, so one nested connection multiplies. Measured 2026-10-04 with
-`rateLimit(dryRun:true){cost}` on gh 2.101 and a 131-card board, when a 3-card
-wave spent ~2,850 of 5,000 points (~950 a card) and the board stalled an hour:
+- **Every call goes through `.claude/bin/super-board-forge.py`.** Its verbs pick the cheapest way to ask and cache what does not change. Never call the forge's own CLI beside it.
+- **One read per decision.** Read a thing when a step needs it; a `sleep` loop around a read spends the budget every turn.
+- **Prefer local git.** `git blame`, `git log` and `git diff` cost nothing.
 
-| Call | GraphQL points |
-|---|---|
-| `gh project item-list` | 101 per 100 cards — **~203** on this board |
-| `gh project field-list` | **101** (it fetches 100 items it never prints) |
-| `gh project view` | 2 |
-| `gh issue view` · `gh pr view` · `gh pr list` · review-thread query | 1 |
-| `gh issue comment` · `gh pr comment` · `gh issue edit` · `gh pr ready` | ~2 (lookup + mutation) |
-| `super-board-card.sh move` | 1 (3 the first time an issue is seen) |
-| `super-board-card.sh status` · `items` | 1 · ~1 per 100 cards |
-| `gh api repos/...` (REST) | 0 — the separate 5,000/hr core bucket |
-
-The rules that follow from it:
-
-- **Cards go through `.claude/bin/super-board-card.sh`** — `move <issue> <Status>`,
-  `status <issue>`, `items`. It caches the project, Status field and option ids
-  and each issue's item id, shared across worktrees. `gh project item-list`,
-  `field-list` and `view` belong to onboarding.
-- **REST for everything REST can do** (`{owner}/{repo}` fills from the checkout):
-
-  | Need | REST call |
-  |---|---|
-  | comment on an issue or PR | `gh api repos/{owner}/{repo}/issues/<N>/comments -F body=@<file>` |
-  | edit a comment | `gh api -X PATCH repos/{owner}/{repo}/issues/comments/<id> -F body=@<file>` |
-  | read comments | `gh api repos/{owner}/{repo}/issues/<N>/comments --paginate` |
-  | add / remove a label | `gh api repos/{owner}/{repo}/issues/<N>/labels -f 'labels[]=<l>'` · `gh api -X DELETE repos/{owner}/{repo}/issues/<N>/labels/<l>` |
-  | read an issue | `gh api repos/{owner}/{repo}/issues/<N>` |
-  | read a PR (head sha, body, draft, mergeable) | `gh api repos/{owner}/{repo}/pulls/<N>` |
-  | PR files · CI | `gh api repos/{owner}/{repo}/pulls/<N>/files` · `gh api repos/{owner}/{repo}/commits/<sha>/check-runs` |
-  | find a PR by branch | `gh api 'repos/{owner}/{repo}/pulls?head=<owner>:<branch>&state=all'` |
-  | close an issue | `gh api -X PATCH repos/{owner}/{repo}/issues/<N> -f state=closed -f state_reason=completed` |
-
-  Review threads (`isResolved`) and draft → ready have no REST form; they stay
-  GraphQL at 1–2 points each.
-- **One read per decision.** Read a thing when a step needs it; a `sleep` loop
-  around `gh` spends a point every turn of the loop.
-
-## 1. Source the guard at worker start
+## 1. Check before any burst
 
 ```bash
-source scripts/super-board-gh-guard.sh
-sb_gh_budget_init 150      # per-worker soft cap on gh calls
-sb_gh_guard_check 200      # sleep if GraphQL remaining < 200
-sb_gh_guard_summary        # log starting quota for the run manifest
+.claude/bin/super-board-forge.py run guard 200
 ```
 
-## 2. Use `sb_gh_guard_check` before any burst
-
-Call it before:
+Call it at worker start and before:
 
 - Reading or resolving PR review threads (Builder rebuild, Tester rebuild, Reviewer).
 - Spawning adversarial sub-agents.
 - Final self-check verification on exit.
 
-It's a no-op if quota is healthy. It sleeps to reset only if remaining is below threshold. Cheap to call.
+It does nothing when the quota is healthy, and may sleep until the reset when it is not.
 
-## 3. Trust the move's exit code
+## 2. Trust the move's exit code
 
-The Worker self-check item "Card column move re-read and verified" previously required `gh project item-list --limit 500` on every worker exit — ~200 points per worker per lane transition, for very little signal. **Rule:**
+The Worker self-check item "Card column move re-read and verified" previously re-read the whole board on every worker exit, for very little signal. **Rule:**
 
-- Trust the exit code of `super-board-card.sh move` (it already re-reads stale ids and retries once).
-- If it returned non-zero, re-try once with `sb_gh_guard_check 200` first.
-- If still non-zero, write the halt comment and exit. Do not re-query the whole board.
+- Trust the exit code of `card move` (it already re-reads stale ids and retries once).
+- Exit 79 → halted: stop, and leave the card and the claim as they are.
+- Any other non-zero exit → read the card once with `card status`. Not in the column you asked for → write the halt comment and exit. Do not re-query the whole board.
 
-## 4. Adversarial mode — sub-agent gh-call cap
+## 3. Adversarial mode — sub-agent call cap
 
-When `truth_gate` triggers adversarial mode, each sub-agent (Code-grounder, Historian) MUST stay within `SB_GH_GUARD_SUBAGENT_BUDGET` (default 50) gh calls. The Reviewer passes this budget to each sub-agent via prompt:
+When `truth_gate` triggers adversarial mode, each sub-agent (Code-grounder, Historian) MUST stay within 50 forge calls. The Reviewer passes this budget to each sub-agent via prompt:
 
-> Adversarial sub-agent budget: ≤50 gh calls total. Prefer `git blame` (local) over `gh api graphql` (remote). If you need more than 50 calls to reach a confidence score, return `confidence: "insufficient_data"` and let the Reviewer flag the card as 🛡 truth-check inconclusive — do NOT burn through quota.
+> Adversarial sub-agent budget: ≤50 forge calls total. Prefer `git blame` (local). If you need more than 50 calls to reach a confidence score, return `confidence: "insufficient_data"` and let the Reviewer flag the card as 🛡 truth-check inconclusive — do NOT burn through quota.
 
-## 5. Backoff on 403 / secondary rate limit
+## 4. Log remaining quota in your exit handoff comment
 
-If a `gh` call returns 403 or a body containing `secondary rate limit`, do NOT retry immediately. Sleep 60s, then re-check with `sb_gh_guard_check 500` (stricter threshold) before resuming.
-
-## 6. Log remaining quota in your exit handoff comment
-
-Every worker's PR handoff comment MUST include a final line:
+Every worker's PR handoff comment MUST include the line that `run quota` prints, copied as is:
 
 ```
 gh-quota-on-exit: graphql=<n>/5000 rest=<n>/5000
 ```
 
-Use `sb_gh_guard_summary` to grab the snapshot. This gives the run manifest visibility into which lane is the heaviest consumer over time.
-
-## 7. Per-worker hard cap
-
-`sb_gh_budget_spend` decrements a per-worker call counter. Default 150. If exhausted, the helper returns non-zero — the worker should write a halt comment ("worker-budget exhausted, releasing claim") and exit gracefully. The orphan-scan and reaper will recover the lock; the dispatcher re-tries on next tick when quota has recovered.
+This gives the run manifest visibility into which lane is the heaviest consumer over time.
 
 ---
 

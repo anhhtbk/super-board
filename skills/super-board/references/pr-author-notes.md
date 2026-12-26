@@ -1,6 +1,6 @@
 # PR author notes
 
-Make each changed file understandable in GitHub's **Files changed** view. Use the
+Make each changed file understandable in the PR's changed-files view. Use the
 **Purpose / What changed / Why it matters** format in [writing-standard.md](writing-standard.md#author-notes-on-a-pr).
 Keep each label to one short sentence. Describe what the file does before its details.
 
@@ -18,8 +18,8 @@ explain who follows the changed rule. Do not edit source files just to add these
 
 ## Read before writing
 
-1. Read the PR's repository, base and full current head SHA. Fetch the matching diff and
-   all pages of changed files and review comments, including replies. Confirm that the
+1. Read the PR's base, full current head SHA and changed files (`change get`), its diff
+   (`change diff`) and every note with its replies (`change threads`). Confirm that the
    local code you inspect matches that head. A failed or incomplete read is not an empty
    list: stop posting and report the missing read.
 2. Draft notes from that diff and the file's actual job. Use only paths on the current PR.
@@ -31,46 +31,43 @@ explain who follows the changed rule. Do not edit source files just to add these
    a marker by itself does not prove ownership. If ownership or an edit is unclear, leave
    it intact and report the conflict instead of creating a second copy.
 4. Re-read the head before writing. If it changed, discard the draft anchors and start
-   from the new diff. Follow the existing GitHub quota and halt rules. After posting,
+   from the new diff. Follow the existing quota and halt rules. After posting,
    read back the notes and head to confirm what actually appeared.
 
-## Use GitHub review comments
+## Post them
 
-Use the [review-comment API](https://docs.github.com/en/rest/pulls/comments#create-a-review-comment-for-a-pull-request):
-`POST /repos/{owner}/{repo}/pulls/{pull_number}/comments`.
-Send `body`, `path` and the full current `commit_id` for every new note.
+Write each note to a file and send it with `change note`, which keeps prose out of shell
+interpolation. Every new note names the full current head:
 
-- File summary: set `subject_type` to `file`; omit line numbers. Do not attach a fake
-  line-1 comment to stand in for a whole-file note.
-- Critical inline note: omit `subject_type` and send `line` and `side`. Use `LEFT`
-  for a deleted line and `RIGHT` for an added line. Add `start_line` and `start_side`
-  only for a range that the current diff supports.
-- Write the JSON payload to a file and pass it to `gh api --input <file>`. Keep prose
-  out of shell interpolation. A review submission must use `event: COMMENT`, never
-  `APPROVE` or `REQUEST_CHANGES`. Direct review comments do not grant approval.
+```bash
+# the whole file
+.claude/bin/super-board-forge.py change note <PR> --path <file> --sha <full head> --body-file <note.md>
+# a line, or a range that the current diff has
+.claude/bin/super-board-forge.py change note <PR> --path <file> --sha <full head> --body-file <note.md> --start-line <n> --line <n> --side new
+```
 
-GitHub's [review API](https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request)
-can group line comments in a `COMMENT` review. Its documented `comments` entries do not
-include `subject_type`; use the individual review-comment endpoint for file summaries.
-Do not submit an existing pending review that may contain someone else's draft comments.
+- File summary: no `--line`. Do not attach a fake line-1 note to stand in for a whole-file note.
+- Critical inline note: `--line`, with `--side old` for a deleted line and `--side new` for an
+  added one. `--start-line` only for a range that the current diff supports.
+- A note is never an approval or a request for changes.
 
 ## Refresh without noise
 
 - Same note, still true at a valid current anchor: leave it alone. Do not publish one
   copy per lane, polling pass or commit.
-- Changed explanation, same valid anchor: PATCH only the owned comment's `body` using
-  `/repos/{owner}/{repo}/pulls/comments/{comment_id}`. Keep its marker/key. PATCH cannot
-  move a comment to another line or commit.
+- Changed explanation, same valid anchor: replace only the owned note's text with
+  `change note <PR> --edit <id> --body-file <note.md>`. Keep its marker/key. An edit cannot
+  move a note to another line or commit.
 - Outdated anchor, removed file or renamed path: preserve the old discussion. Mark only
   an owned, unedited note as superseded, and link to its replacement when one is needed
   on a current changed file. Never delete a thread or resolve human replies to tidy up.
-- Timeout or uncertain write result: read the comments again before doing anything else.
+- Timeout or uncertain write result: read the notes again before doing anything else.
   Match the intended marker, path, anchor and body. If its outcome is still unknown, stop
   and report it. Never blindly replay a create or submit request.
 
 Generated files, vendored files and binary assets still need useful context. Say what
-produced or changed them, with only the details you can verify. If GitHub cannot accept
-a file comment, use one clearly marked fallback PR comment covering the affected paths
+produced or changed them, with only the details you can verify. If the forge refuses
+a note on a file (exit 69), use one clearly marked fallback PR comment covering the affected paths
 with the same three labels and the reason. Reuse that owned fallback on later runs.
 Do not invent inline anchors for files with no visible diff or silently skip them.
 
@@ -85,4 +82,4 @@ The Reviewer reads the code before these author explanations. A note by itself i
 a defect finding and must not cause a rebuild or count as approval. Read its replies:
 a human question or change request still follows the normal review/blocking flow.
 Never exempt a whole thread because its first comment has the author-note marker.
-Do not auto-resolve these conversations or bypass GitHub's conversation-resolution rules.
+Do not auto-resolve these conversations or bypass the forge's conversation-resolution rules.

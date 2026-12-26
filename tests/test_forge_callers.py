@@ -37,6 +37,8 @@ ALLOWED = {
     'scripts/super-board-setup.py': 'installs and checks the CLIs; the old-board migration is GitHub only',
     'install.sh': 'names the files it copies',
     'skills/super-board/references/onboard.md': 'describes signing in to one forge',
+    'skills/super-board/references/second-account.md': "adding the robot's own GitHub account",
+    'skills/super-board/references/forge/github.md': 'what differs on GitHub',
     'skills/git-sync/SKILL.md': 'pushes as the user',
     'hooks/guard-protected-push.py': 'the hook that reads git push commands',
     'hooks/guard-secrets.py': 'the hook that blocks glab commands printing a token',
@@ -44,32 +46,11 @@ ALLOWED = {
 }
 # (file, text in the line): a sentence that forbids a command must name it.
 NAMED = [
-    ('skills/super-board/references/agents-md-block.md', 'NEVER `gh pr merge` direct'),
+    ('skills/super-board/references/agents-md-block.md', 'NEVER merge directly (`gh pr merge`, `glab mr merge`'),
+    ('scripts/super-board-lane.sh', 'Never run bare gh pr merge or glab mr merge'),
     ('hooks/cleanup-wt.py', 'git push origin <sha>:refs/heads/<name>'),
 ]
-NOT_MOVED = {
-    'scripts/super-board-codex-wave.sh': 'B5',
-    'scripts/super-board-lane.sh': 'B5',
-    'workflows/super-board-wave.js': 'B5',
-    'skills/pr-security-review/SKILL.md': 'B5',
-    'skills/super-board/references/block-template.md': 'B5',
-    'skills/super-board/references/config-schema.json': 'B5',
-    'skills/super-board/references/lint.md': 'B5',
-    'skills/super-board/references/pr-author-notes.md': 'B5',
-    'skills/super-board/references/rate-limit-etiquette.md': 'B5',
-    'skills/super-board/references/run-workflow.md': 'B5',
-    'skills/super-board/references/run.md': 'B5',
-    'skills/super-board/references/second-account.md': 'B5',
-    'skills/super-board/references/status.md': 'B5',
-    'skills/super-board/references/stop.md': 'B5',
-    'skills/super-build/SKILL.md': 'B5',
-    'skills/super-build/references/worker-preamble.md': 'B5',
-    'skills/super-collect/SKILL.md': 'B5',
-    'skills/super-qa/SKILL.md': 'B5',
-    'skills/super-qa/references/iteration-preamble.md': 'B5',
-    'skills/super-review/SKILL.md': 'B5',
-    'skills/ui-refine-loop/SKILL.md': 'B5',
-}
+NOT_MOVED = {}  # {path: "the PR that moves it"}
 
 
 def is_comment(path, line):

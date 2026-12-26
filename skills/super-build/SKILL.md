@@ -13,11 +13,11 @@ Inside `super-board run`, Super Build is the Builder lane: a lane agent in the i
 
 ## Role boundary
 
-Super Build is the canonical builder. Do not use a separate `build-feature` workflow. If the user wants a one-off feature, first create or curate a GitHub issue/card with clear acceptance criteria, move it to `Ready`, then let Super Build execute it.
+Super Build is the canonical builder. Do not use a separate `build-feature` workflow. If the user wants a one-off feature, first create or curate an issue/card with clear acceptance criteria, move it to `Ready`, then let Super Build execute it.
 
 Super Build may implement, test, commit, push, open PRs, and move project cards to `QA`. It never merges, closes issues, or moves cards to `Done` — the Reviewer does that through the merge gate. It should not invent new product scope beyond the issue body. If the issue needs product/design/security judgment, apply the human-gate or WIP-partial path instead of guessing.
 
-**GitHub budget** — every "move card" is `.claude/bin/super-board-card.sh --config <cfg> move <N> <Status>` (1 GraphQL point; `gh project item-list` / `field-list` cost ~100–200). Comments, labels and PR reads go over REST; [rate-limit-etiquette.md](../super-board/references/rate-limit-etiquette.md) → "Price list" has the calls.
+**Forge calls** — every read and write goes through `.claude/bin/super-board-forge.py <verb> … --config <cfg>`, never the forge's own CLI. `help --lane build --config <cfg>` prints this lane's verbs and exit codes; every "move card" is `card move <N> <Status>`. Budget: [rate-limit-etiquette.md](../super-board/references/rate-limit-etiquette.md).
 
 ## Configuration
 
@@ -29,7 +29,9 @@ Reads `Ready` from the repo's feature project. Resolution order:
 
 1. **`BUILD_LOOP_PROJECT`** env var — project number (e.g. `2`)
 2. **`BUILD_LOOP_OWNER`** env var — project owner (e.g. `EricTechPro`)
-3. **Auto-discovery fallback:** if env vars unset, run `gh project list --owner $(gh repo view --json owner -q .owner.login) --format json` and pick the project whose `title` matches the repo name, or the only open project if there's exactly one.
+3. **Auto-discovery fallback:** if env vars unset, `.claude/bin/super-board-forge.py board inspect --title <repo name>` prints `{"project": {"owner": …, "number": …}}`. Exit 3: no project has that title; ask for the env vars. `{"project": null}`: this forge has no board titles; use the project's super-board config.
+
+Save the board as `BOARD_CFG` and pass it to every forge call as `--config "$BOARD_CFG"`: the project's super-board config when there is one, otherwise `.planning/super-build-board.json` holding `{"project": {"owner": "<owner>", "number": <n>}}`.
 
 Surface: `🎯 Reading project: <owner>/<title> (#<n>), column "Ready"`.
 
@@ -40,7 +42,7 @@ Surface: `🎯 Reading project: <owner>/<title> (#<n>), column "Ready"`.
 Before reading the board:
 
 - Confirm the main worktree is clean: `git status --porcelain` must be empty.
-- Confirm `gh auth status` works and the repo remote points at the expected GitHub repo.
+- Confirm `.claude/bin/super-board-forge.py auth status` works (exit 66: not logged in) and the repo remote points at the expected repo.
 - Confirm `jq`, `git`, and `claude` are available.
 - Resolve and print `BUILD_LOOP_OWNER` and `BUILD_LOOP_PROJECT`.
 - Run `git fetch origin` and identify the base branch from the current checkout; do **not** assume `main`.
@@ -52,28 +54,28 @@ Source column is `Ready` (override with `BUILD_LOOP_SOURCE_COLUMN`):
 ```bash
 SOURCE_COLUMN="${BUILD_LOOP_SOURCE_COLUMN:-Ready}"
 
-.claude/bin/super-board-card.sh --owner "$BUILD_LOOP_OWNER" --number "$BUILD_LOOP_PROJECT" items \
-  | jq --arg col "$SOURCE_COLUMN" '.items[] | select(.status == $col and .content.type == "Issue")'
+.claude/bin/super-board-forge.py card list --config "$BOARD_CFG" \
+  | jq --arg col "$SOURCE_COLUMN" '.[] | select(.status == $col and .type == "Issue")'
 ```
 
-`super-board-card.sh items` is the `gh project item-list` shape for ~1 GraphQL point per 100 cards (item-list spends 101) — without bodies.
+`card list` prints every card in one call, without bodies.
 
 For each Ready item:
-- Capture `content.number` (issue #), `content.title` and `labels`; read the body over REST: `gh api repos/{owner}/{repo}/issues/<N> --jq .body`.
+- Capture `number`, `title` and `labels`; read the body with `issue get <N> --fields body`.
 - **Skip** issues with the `loop:in-progress` label (in flight in another orchestrator) or `loop:halted` label (manually paused) or `human-gated` label (requires manual handling).
 - Parse `body` for `Depends on: #N1, #N2` lines (case-insensitive). If any dep is still open AND not in the current Ready set, the issue is blocked — leave it for a future run.
 - Parse `body` for an optional `Skills:` line (e.g. `Skills: mattpocock-skills:tdd, verification-before-completion`). If absent, the worker uses defaults from the preamble.
 
 **Ordering:**
-1. **Board order first** — `items` returns cards in the human's manual board order. Respect that. If the user wants Issue X before Issue Y, they drag X above Y on the board.
+1. **Board order first** — `card list` returns cards in the human's manual board order. Respect that. If the user wants Issue X before Issue Y, they drag X above Y on the board.
 2. **Tiebreaker (rare):** within the same drag-position, sort by priority extracted from title regex `^\[?(P[1-4])\]?`: `P1` < `P2` < `P4` < `P3` < no priority. Then issue number ascending.
 
 If `Ready` is empty: print `📭 Project board "Ready" column is empty — nothing to dispatch.` and exit 0. This is not an error; it means the human hasn't curated work yet.
 
 ### 1b. Resolve the selected worker skills before locks
 
-Hydrate each selected issue through `super-board-github-read.py --kind issue --
-issue view <N> --json number,title,body`. Save a JSON array with number, Ready
+Hydrate each selected issue with `super-board-forge.py issue get <N> --fields
+number,title,body`. Save a JSON array with number, Ready
 status, labels and literal body. Run `.claude/bin/super-board-skills-ready.py
 --root <repo> --host claude --cards <cards.json> --lane build` before label
 creation, stale-lock recovery, comments or dispatch. Exit 10 halts and names the
@@ -84,9 +86,9 @@ installation during dispatch. The dispatcher and worker repeat this check.
 
 Once per run, before first dispatch:
 ```bash
-gh label create loop:in-progress --color FFA500 --description "Currently being worked on by /super-build" 2>/dev/null || true
-gh label create loop:halted --color B60205 --description "Manually paused — /super-build will skip" 2>/dev/null || true
-gh label create human-gated --color B60205 --description "Requires manual handling — /super-build will not auto-execute" 2>/dev/null || true
+.claude/bin/super-board-forge.py label ensure loop:in-progress --color FFA500 --config "$BOARD_CFG"   # being worked on by /super-build
+.claude/bin/super-board-forge.py label ensure loop:halted --color B60205 --config "$BOARD_CFG"        # paused by hand, /super-build skips it
+.claude/bin/super-board-forge.py label ensure human-gated --color B60205 --config "$BOARD_CFG"        # needs a person, never run by itself
 ```
 
 ### 3. Dispatch wave (worker cap)
@@ -99,12 +101,12 @@ For each issue N in the ready set (up to the cap at a time):
 
 a. **Lock the issue:**
 ```bash
-gh issue edit N --add-label loop:in-progress
+.claude/bin/super-board-forge.py issue label N --add loop:in-progress --config "$BOARD_CFG"
 ```
 
 b. **Announce on the issue** (so a human reading the issue page knows it's being worked):
 ```bash
-gh issue comment N --body "🤖 Dispatched by /super-build — worker spinning up in worktree \`.claude/worktrees/issue-N\` on branch \`loop/issue-N\`. Skills: <skills-line-from-body-or-defaults>."
+.claude/bin/super-board-forge.py issue comment N --config "$BOARD_CFG" --body "🤖 Dispatched by /super-build — worker spinning up in worktree \`.claude/worktrees/issue-N\` on branch \`loop/issue-N\`. Skills: <skills-line-from-body-or-defaults>."
 ```
 
 c. **Dispatch:**
@@ -115,7 +117,7 @@ bash .claude/skills/super-build/scripts/super-build-dispatch.sh N
 
 The dispatcher (this skill's `scripts/super-build-dispatch.sh`) handles:
 - `git worktree add -b loop/issue-N .claude/worktrees/issue-N <base-branch>`
-- `gh issue view N --json title,body,labels` to compose the worker prompt
+- `issue get N --fields title,body,labels` to compose the worker prompt
 - prepend `references/worker-preamble.md` + append working-directory footer
 - `cd` into worktree and exec `claude -p --dangerously-skip-permissions --output-format stream-json --verbose --max-turns 250`
 - verify the worker produced a `🔧 [chore] loop: close #N` commit on its branch
@@ -131,34 +133,36 @@ After creating either a complete or partial PR below, follow
 [PR author notes](../super-board/references/pr-author-notes.md) before reporting the
 handoff complete. Add file summaries and critical inline notes on the PR, not in source.
 
+The calls below are verbs of `.claude/bin/super-board-forge.py`, each with `--config "$BOARD_CFG"`.
+
 **On dispatcher exit 0 (success):**
-- `git -C .claude/worktrees/issue-N push -u origin loop/issue-N`
-- `gh pr create --draft --base <base-branch> --head loop/issue-N --title "<emoji> [<type>] <scope>: <subject>" --body-file <body.md>` — title in commit-subject format, body = the marker-block template from `skills/super-board/references/run.md` (writing-standard.md § 2), `Closes #N` in the status card, `Docs:` bullets in Solution, Door + Blast radius in Risk
-- `gh issue edit N --remove-label loop:in-progress`
-- `gh issue comment N --body "[builder] [report] ✅ built · PR <URL>"` (Next line: `qa`)
+- `change push --worktree .claude/worktrees/issue-N`
+- `change create --draft --base <base-branch> --head loop/issue-N --title "<emoji> [<type>] <scope>: <subject>" --body-file <body.md>` — title in commit-subject format, body = the marker-block template from `skills/super-board/references/run.md` (writing-standard.md § 2), `Closes #N` in the status card, `Docs:` bullets in Solution, Door + Blast radius in Risk
+- `issue label N --remove loop:in-progress`
+- `issue comment N --body "[builder] [report] ✅ built · PR <URL>"` (Next line: `qa`)
 - Move the project card to `QA`. The Tester and Reviewer take it from there; the issue closes when the Reviewer merges through the merge gate.
 - Leave the worktree in place — the merge gate (after the merge) or the cleanup-wt SessionStart hook removes it once the work is on the base branch.
 - Report: `✅ Super Build issue #N → PR <URL>, card in QA`
 - Recompute ready set; if new issues are now unblocked, dispatch in the next wave (respecting the worker cap)
 
 **On dispatcher exit 5 (intentional WIP-PARTIAL — open a partial PR, do NOT close):**
-- `git -C .claude/worktrees/issue-N push -u origin loop/issue-N`
-- `gh pr create --draft --base <base-branch> --head loop/issue-N --title "🚧 [wip] <scope>: <slice from worker's final message>"` — the status card says `Refs #N`, never `Closes`, so the merge does not close the issue.
-- `gh issue edit N --remove-label loop:in-progress --add-label human-gated`
-- `gh issue comment N --body "[builder] [report] ⚠️ partial · PR <URL>\nDid: <slice>\n❌ Not done: <worker's reason for stopping>\nNext: Eric"` — the issue stays open with `human-gated` until the rest lands.
+- `change push --worktree .claude/worktrees/issue-N`
+- `change create --draft --base <base-branch> --head loop/issue-N --title "🚧 [wip] <scope>: <slice from worker's final message>"` — the status card says `Refs #N`, never `Closes`, so the merge does not close the issue.
+- `issue label N --remove loop:in-progress --add human-gated`
+- `issue comment N --body "[builder] [report] ⚠️ partial · PR <URL>\nDid: <slice>\n❌ Not done: <worker's reason for stopping>\nNext: Eric"` — the issue stays open with `human-gated` until the rest lands.
 - Report: `🟡 Issue #N partial PR opened — issue stays open (human-gated)`
 - **Continue dispatching the next issue in the wave.** A WIP-PARTIAL is NOT a halt. The worker did intentional, scoped work and the orchestrator advances.
 
 **On dispatcher exit 2 or 3 (worker failed or no done-commit):**
-- `gh issue edit N --remove-label loop:in-progress`
-- `gh issue comment N --body "[builder] [report] ❌ failed · exit <X>\nDid: worker ran; worktree \`.claude/worktrees/issue-N\` kept\n❌ Not done: <one line from the log>\nNext: Eric\n\n<details><summary>log tail</summary>\n\n\`\`\`\n$(tail -50 .planning/super-build-logs/issue-N.log)\n\`\`\`\n</details>"`
+- `issue label N --remove loop:in-progress`
+- `issue comment N --body "[builder] [report] ❌ failed · exit <X>\nDid: worker ran; worktree \`.claude/worktrees/issue-N\` kept\n❌ Not done: <one line from the log>\nNext: Eric\n\n<details><summary>log tail</summary>\n\n\`\`\`\n$(tail -50 .planning/super-build-logs/issue-N.log)\n\`\`\`\n</details>"`
 - Report to the user with `tail -50` of `.planning/super-build-logs/issue-N.log`
 - Do NOT open a PR; leave the worktree intact for human inspection
 - Halt the loop
 
 **On dispatcher exit 4 (HUMAN GATE TRIPPED):**
-- `gh issue edit N --remove-label loop:in-progress --add-label human-gated`
-- `gh issue comment N --body "🔴 HUMAN GATE TRIPPED — needs manual handling. See worktree \`.claude/worktrees/issue-N\`."`
+- `issue label N --remove loop:in-progress --add human-gated`
+- `issue comment N --body "🔴 HUMAN GATE TRIPPED — needs manual handling. See worktree \`.claude/worktrees/issue-N\`."`
 - Report: `🔴 Issue #N tripped HUMAN GATE — needs manual handling`
 - Halt the loop
 
@@ -190,7 +194,7 @@ Super Build treats acceptance criteria as the completion contract. Workers must 
 
 - **Worker cap:** `max_workers` from the config when set, otherwise 3 on this legacy path (resource throttle). The workflow backend has no cap unless `max_workers` is set.
 - **Never auto-touch issues with `human-gated` label** (production cutover, secrets, irreversible ops).
-- **Never modify code in the main worktree** while workers are running. Only run `gh` commands and push/PR operations.
+- **Never modify code in the main worktree** while workers are running. Only run forge calls and push/PR operations.
 - **Conflicts** between concurrent workers' branches are not resolved here — they surface at the merge gate, and the card comes back to the Builder for a rebuild. Don't auto-resolve.
 - **Report cadence** (to the user, in the session): 1 message at start, 1 per dispatch wave, 1 per completion (success/fail), 1 final summary. Don't spam.
 - **Workers MUST use the right skills.** The worker preamble enforces: workers parse the `Skills:` line from the issue body if present; otherwise they route on the issue's **type label** (`bug` → `diagnosing-bugs`+`tdd`, `feature` → `implement`+`tdd`+`codebase-design`, `refactor`/`tech-debt` → `codebase-design`+`tdd`, `docs` → skip `tdd`), always adding `ponytail:ponytail` (simplest solution first, before any code; inline fallback when the plugin is absent), `verification-before-completion` and a `code-review` pass on their own diff. Test mechanics are picked by the localisation ladder, never by label. Decision points walk the decision ladder — acceptance criteria → repo precedent → smallest blast radius → human gate — and stop at the first rung that answers the question. No panel, no vote; `mattpocock-skills:grilling` is forbidden inside a worker (it waits on a user who is not there) and lives in `super-board lint` instead. `mattpocock-skills:code-review` runs once against the worker's own diff before the final commit. See `references/decision-policy.md` for the skill map, the ladder, the human gates, and the `--- decision ---` commit trailer.
@@ -202,14 +206,14 @@ The preamble at `references/worker-preamble.md` is the worker contract: decision
 ## Recovery / re-entry
 
 If the user invokes `/super-build` after a partial run:
-- Re-read `gh issue list`. Issues already closed are skipped automatically.
+- Re-read `issue list`. Issues already closed are skipped automatically.
 - If legacy `.worktrees/issue-N` exists, stop and inspect it before dispatch. Preserve edits and use `git worktree move` to the matching `.claude/worktrees/issue-N` path; never delete the old folder to make a fresh dispatch fit.
 - If `.claude/worktrees/issue-N` exists for an N that's still open: a previous worker was interrupted. Default: notify the user and ask before auto-resuming (a re-dispatch overwrites the previous attempt's branch).
 - If the `loop:in-progress` label is set on issue N but no worktree exists: stale lock from a crashed orchestrator. Remove the label and treat as ready.
 
 ## Stop conditions
 
-- Selected GitHub Project `Ready` queue is empty, or all remaining Ready cards are blocked / `human-gated` / `loop:halted`.
+- The selected board's `Ready` queue is empty, or all remaining Ready cards are blocked / `human-gated` / `loop:halted`.
 - Any worker fails (dispatcher exit 2 or 3).
 - HUMAN GATE TRIPPED (dispatcher exit 4).
 - Push or PR creation fails.
@@ -242,7 +246,7 @@ Follow spec `.claude/skills/super-board/references/run.md` → Builder (first pa
 2. Branch `issue-<N>-<slug>` from `config.base_branch`.
 3. Docs check (section below) — if the ticket touches a third-party surface, an upgrade, or auth/billing, read the current official docs first.
 4. Implement smallest safe change covering ACs — under the PR size cap (section below).
-5. Commit + push (always).
+5. Commit + `change push` (always).
 6. Open **draft PR** with the PR description template from `run.md` — title in commit-subject format, every marker block filled, `Docs:` bullets in Solution, Door + Blast radius in Risk.
 7. Follow [PR author notes](../super-board/references/pr-author-notes.md), then post the `[builder] [report]` PR comment + the short issue comment with the PR URL (writing-standard.md § 4).
 8. Move card Ready/Building → QA.
@@ -263,12 +267,9 @@ split proposed in PR #<P>", `block-template.md`). Never pad past the cap to "fin
 ### Lifecycle (Builder, rebuild)
 Triggered when card returns to Ready/Building with `loop:rebuild-N` label.
 1. Read PR review threads on this branch's PR; filter `[builder]` prefix.
-2. For each unresolved `[builder]` thread: read file:line + suggested fix → apply → resolve thread via:
-   ```bash
-   gh api graphql -f query='mutation($threadId:ID!){resolveReviewThread(input:{threadId:$threadId}){thread{isResolved}}}' -f threadId="<thread-id>"
-   ```
+2. For each unresolved `[builder]` thread: read file:line + suggested fix → apply → push → resolve it with `change resolve <PR> <thread-id>` (ids: `change threads <PR>`).
 3. Address any new failure feedback from Tester's latest ❌ comment.
-4. Commit + push to same branch. Verify ALL `[builder]` threads are resolved before exit.
+4. Commit + `change push` to the same branch. Verify ALL `[builder]` threads are resolved before exit.
 5. Refresh [PR author notes](../super-board/references/pr-author-notes.md), rewrite your PR body blocks (`super-board-pr-body.sh`), post `[builder] [report]` PR + issue comments. Move card Ready/Building → QA.
 
 ### Docs before outside-tool code (every ticket)

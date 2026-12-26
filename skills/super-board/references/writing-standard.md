@@ -11,8 +11,10 @@ Every template in this pack points here. Change the format here first, then the 
 - ALWAYS run prose through the `humanizer` skill when it is installed. Without it, use the
   plain-words rules at the bottom.
 - ONE step per line. NEVER chain steps with arrows (`→`) in Problem, Context or Steps.
-- EMBED screenshots (`![desktop](https://github.com/<o>/<r>/raw/<sha>/<path>)`), pinned to a
-  commit sha. NEVER link to them, NEVER upload to a public image host.
+- "PR" means a change waiting for review on every forge; GitLab calls it a merge request.
+- EMBED screenshots (`![desktop](<raw url>)`), pinned to a commit sha. Commit the images, get the
+  URLs from `.claude/bin/super-board-forge.py repo raw-url --sha <sha> <path>…`, push, then post.
+  NEVER link to them, NEVER upload to a public image host.
 - NEVER write a "Not verified" section or a "Next" section in a PR body. An unchecked AC
   with its one-line reason replaces both.
 - DON'T repeat a changed-file list in status comments. Explain each file in its own PR
@@ -124,7 +126,7 @@ alert, one `> needs-you: <command>` line each; the merge gate reads it there or 
 > needs-you: `npm run db:migrate:live`
 ```
 
-**Problem** — lettered steps under Where. GitHub has no lettered-list syntax, so type the letter:
+**Problem** — lettered steps under Where. Markdown has no lettered-list syntax, so type the letter:
 
 ```
 ## Problem
@@ -327,7 +329,7 @@ These notes live on the pull request, never as comments inserted into source fil
 explain the author's work; they are not reviewer findings, approval, or proof a test passed.
 They use the three-label format instead of the lane-status format below. Do not copy the
 PR description into every note. See [PR author notes](pr-author-notes.md) for when to post,
-how to use GitHub's file and line comments, and how to refresh notes without duplicates.
+how to post file and line notes, and how to refresh notes without duplicates.
 
 ### Lane status and findings
 
@@ -370,7 +372,7 @@ label: `[builder] [blocker] uses new Date() — replace with clock.now()`. Owner
 `qa`, `reviewer`.
 
 **Reviewer report** — ONE comment per PR, edited in place every round (find it by the
-`<!-- super-review:report -->` marker, PATCH it; post a new one only on the first round).
+`<!-- super-review:report -->` marker and edit it with `change comment --edit`; post a new one only on the first round).
 R-ids never change; a new finding takes the next free id.
 
 ```

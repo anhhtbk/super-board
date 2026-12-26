@@ -14,7 +14,7 @@ it into the target's `docs/agents/issue-tracker.md` under `## Ticket format` (th
   - b. <step>
 - **Who:** <who sees it>
 
-![<page> · desktop](https://github.com/<owner>/<repo>/raw/<sha>/<path>.png)
+![<page> · desktop](<raw url of a committed .png>)
 
 ## Fix
 <the intended change in 1–3 lines>

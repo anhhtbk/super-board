@@ -28,17 +28,16 @@ If a problem surfaces during the run, the orchestrator's reply is: "I saw X. Wan
 
 ## Worker rules
 
-Workers (`super-build`, `super-qa`, `super-review`) share the dispatcher's `gh` token bucket. They MUST:
+Workers (`super-build`, `super-qa`, `super-review`) share the dispatcher's login and its limits. They MUST:
 
-- Required GitHub reads use `.claude/bin/super-board-github-read.py`; exit 79 stops the run.
-- Check its `--check` before GitHub writes, migrations, merges, and new dispatch; preserve work when halted.
-- Source `.claude/bin/super-board-gh-guard.sh` (`scripts/` in this repo) at worker start.
-- Call `sb_gh_guard_check 200` before any burst of `gh` calls.
-- Prefer local `git blame` / `git log` over `gh api graphql` for any sub-agent that doesn't need fresh state.
-- Cap adversarial sub-agents at 50 gh calls each. If a sub-agent runs out, it returns `confidence: insufficient_data` rather than burning the shared quota.
-- Append `gh-quota-on-exit: graphql=<n>/5000 rest=<n>/5000` to the PR handoff comment.
+- Call the forge only through `.claude/bin/super-board-forge.py <verb>`, never `gh` or `glab`; exit 79 stops the run.
+- `run check` before forge writes, migrations, merges, and new dispatch; preserve work when halted.
+- `run guard 200` at worker start and before any burst of forge calls.
+- Prefer local `git blame` / `git log` over a forge call for any sub-agent that doesn't need fresh state.
+- Cap adversarial sub-agents at 50 forge calls each. If a sub-agent runs out, it returns `confidence: insufficient_data` rather than burning the shared quota.
+- Append the `gh-quota-on-exit:` line that `run quota` prints to the PR handoff comment.
 
-See `skills/super-board/references/rate-limit-etiquette.md` for the full discipline.
+See `skills/super-board/references/rate-limit-etiquette.md` for the full discipline, and `references/forge/<forge>.md` for what differs per forge.
 
 ## Installation contract
 

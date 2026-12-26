@@ -308,8 +308,8 @@ acceptable; a fix can silently disable a feature to make a wrong spec pass.
    git commit -m "🐛 [fix] <area>: <one-line bug summary>" -m "- <what changed>
    - <spec that proves it>
    Refs #${ISSUE_N}"
-   git push -u origin HEAD
-   gh pr create \
+   .claude/bin/super-board-forge.py change push
+   .claude/bin/super-board-forge.py change create \
      --title "🐛 [fix] <area>: <one-line bug summary>" \
      --label super-qa \
      --label "$([[ "$SIGNAL" = "objective" ]] && echo auto-merge-candidate || echo needs-human-review)" \
@@ -592,9 +592,10 @@ trail; the GH issue is the persistent tracker that you, the human, and any
 future `/super-build` worker can pick up.
 
 **This is a carved exception to the project rule "ask before
-`gh issue create`":** the loop is autonomous and runs unattended, so it is
+creating an issue":** the loop is autonomous and runs unattended, so it is
 authorized to auto-file issues — but ONLY with the `source:qa` label
-so the human can triage them all with `gh issue list -l source:qa`.
+so the human can triage them all with `.claude/bin/super-board-forge.py
+issue list --label source:qa`.
 
 **For each bug** (regression red OR explore `[b]`), do this immediately on
 detection (do NOT batch at end of iter):
@@ -664,7 +665,7 @@ detection (do NOT batch at end of iter):
 - `low` — cosmetic, copy, low-impact polish, documentation/testability cleanup.
 
 If unsure between two tiers, pick the **higher** priority. The human can
-re-label later via `gh issue edit`.
+re-label later.
 
 ### Phase 3 — Report
 

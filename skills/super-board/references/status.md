@@ -1,7 +1,7 @@
 # `super-board status` — read-only live snapshot
 
 > This is the **only read-only verb** in the `super-board` skill. It performs
-> no GitHub mutations and is safe to invoke during a headless `super-board run`.
+> no writes to the forge and is safe to invoke during a headless `super-board run`.
 
 ---
 
@@ -50,7 +50,7 @@ originally shipped with: a fixed 80-column Kanban plus dedicated
 Model-rendering all of that token-by-token takes ≈3 min per invocation;
 the Python script renders the same template in ≈1.3 s (≈150× faster),
 so the richer view stays usable in practice. Pure Python 3 stdlib +
-`gh` CLI; no `jq`, no bash — runs on macOS, Linux, and Windows alike.
+`super-board-forge.py`; no `jq`, no bash — runs on macOS, Linux, and Windows alike.
 
 Exit codes the orchestrator should respect:
 
@@ -58,11 +58,11 @@ Exit codes the orchestrator should respect:
 - `64` — no config-slug arg and ambiguous configs, or invalid slug (path
   traversal); ask the user which / for a valid slug.
 - `66` — config not found.
-- `67` — `gh` / network failure; surface the stderr line and stop.
+- `67` — forge or network failure; surface the stderr line and stop.
 
-The script enforces the same read-only contract as the rest of this file
-(no `gh ... edit/create/delete`, no GraphQL mutations). If you want to verify
-that for a given invocation: `grep -E 'gh ?\.api\.(issue|pr|project) (edit|create|delete)|mutation {|gh.*(edit|create|delete)' .claude/bin/super-board-status.py` — should return nothing.
+The script enforces the same read-only contract as the rest of this file. To
+verify it: `grep -n 'forge.call' .claude/bin/super-board-status.py` shows only
+the read verbs listed under "Read-only contract".
 
 The rest of this document is the format spec the script implements. Read it
 only when (a) the script is missing and you need to hand-render, or (b) you're
@@ -365,17 +365,14 @@ the script is missing.
   is absent, fall back to scanning for any assignee that matches the
   configured identity (e.g. `claim.assignee_login`).
 - **Project items (column counts + in-flight workers, both from ONE call):**
-  the script issues a single targeted `gh api graphql` query (`ITEMS_QUERY`
-  near the top of `super-board-status.py`) that fetches each item's `number`,
-  `title`, `labels{nodes{name}}`, and the `Status` single-select field —
-  ≈3 KB total. Group locally by Status for column counts; filter the same
-  `labels` array for `loop:in-{builder,tester,reviewer}` to identify
-  in-flight workers per lane; `loop:rebuild-N` feeds the `↻ N/3` suffix.
-  Deliberately avoids `gh project item-list --format json` (≈100 KB — it
-  slurps every issue body) and any separate `gh issue list --assignee` call.
-  Do **not** call `gh project item-edit` or any mutation in this verb.
+  the script calls `card list` once; it returns each card's `number`, `title`,
+  `labels` and column, without issue bodies. Group locally by column for the
+  counts; filter the same `labels` array for `loop:in-{builder,tester,reviewer}`
+  to identify in-flight workers per lane; `loop:rebuild-N` feeds the `↻ N/3`
+  suffix. Do **not** pass `--item-list` (it reads every body) and do not list
+  the issues separately. No write verb runs here.
 - **Block-reason parsing:** for each issue in `Blocked`, read the
-  latest §4 reason-tag comment via `gh issue view <N> --json comments` and
+  latest §4 reason-tag comment via `issue get <N> --fields comments` and
   match the leading emoji against §I. Cache results during the snapshot — do
   not re-read mid-render.
 - **Recent events:** tail the most recent run manifest at
@@ -408,34 +405,22 @@ Same rules as §4 config discovery:
 ## Read-only contract — enforced on both rendering paths
 
 When `super-board-status.py` runs, this contract is enforced by inspection:
-the script issues no `gh` mutations (see the `grep` verification command in
+the script calls only read verbs (see the `grep` verification command in
 the Fast-path block above). When the model-render fallback executes instead,
-the model MUST confirm before printing the snapshot that no `gh` invocation
-it issued belongs to the mutation set below. Either way, if any forbidden
+the model MUST confirm before printing the snapshot that every call it made
+is on the allowed list below. Either way, if any forbidden
 call was made, **halt immediately** and report a contract violation; do not
 print the snapshot.
 
-Forbidden in `status`:
+Allowed in `status`, all through `.claude/bin/super-board-forge.py`:
 
-- `gh ... edit` (e.g. `gh issue edit`, `gh project item-edit`,
-  `gh pr edit`, `gh label edit`, `gh repo edit`)
-- `gh ... create` (e.g. `gh issue create`, `gh pr create`,
-  `gh project item-create`, `gh label create`, `gh release create`)
-- `gh ... delete` (e.g. `gh issue delete`, `gh project item-delete`,
-  `gh label delete`, `gh repo delete`)
-- `gh issue ... add-label` / `gh issue ... remove-label`
-- `gh issue ... add-assignee` / `gh issue ... remove-assignee`
-- `gh api graphql` invocations with mutations such as `resolveReviewThread`,
-  `addProjectV2ItemById`, `updateProjectV2ItemFieldValue`, `closeIssue`,
-  `mergePullRequest`, etc.
-
-Allowed in `status` (read-only):
-
-- `gh project item-list` / `gh project view`
-- `gh issue list` / `gh issue view`
-- `gh pr list` / `gh pr view`
-- `gh api graphql` strictly with `query { ... }` (never `mutation { ... }`)
+- `card list`, `card status`
+- `issue get`, `issue list`, `issue comments`
+- `change get`, `change list`
 - Local filesystem reads of the config JSON and run-manifest markdown.
 
-If implementation accidentally calls a mutation, halt and report:
+Forbidden in `status`: every other verb, and the forge's own CLI. They create, edit,
+comment, label, claim, move, close or merge.
+
+If implementation accidentally calls a write verb, halt and report:
 `super-board status: contract violation — mutation attempted from a read-only verb.`

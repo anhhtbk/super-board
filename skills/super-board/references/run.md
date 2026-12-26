@@ -4,18 +4,25 @@
 
 **Where the legacy runner runs:** headless. Spawned as a `nohup`-backgrounded process; the current Claude session exits immediately after dispatch. The runner script (`scripts/super-board-run.sh`) is a pure shell while-loop that dispatches one `claude -p` worker per lane and never holds Claude session state. Each `claude -p` worker is its own short-lived headless context — load this file at the start of every lane.
 
-## Required GitHub reads can pause a run
+## Calling the forge
 
-Use `.claude/bin/super-board-github-read.py` for required API evidence. It retries
-one failed read at most twice (three total attempts); invalid queries or missing
+Every read and write of the board, issues and PRs goes through
+`.claude/bin/super-board-forge.py <verb> <arguments> --config <cfg>`, never the forge's own CLI.
+Below, a verb alone (`card move`, `change get`) means that call, and "push" means `change push`. Start a lane with
+`help --lane <build|qa|review>`: it prints your verbs, how to name a PR and which file holds the
+details of your forge.
+
+## Required reads can pause a run
+
+A read verb retries one failed read at most twice (three total attempts); invalid queries or missing
 authority halt immediately. Exit **79** means stop dispatch and pause the current
 run. Never substitute an empty board, OPEN issue, full quota, or empty diff.
-Check the helper's `--check` before each write, migration, or merge. Preserve
+Call `run check` before each write, migration, or merge. Preserve
 worktrees, claims, card/approval state, and the shared local halt record. Report
-the reason locally when GitHub cannot accept a comment. Do not blindly retry a
+the reason locally when the forge cannot accept a comment. Do not blindly retry a
 mutation: a lost response may conceal a successful write. Confirm its remote
 outcome once service is available before resuming. Recovery and workflow
-checkpoint limitations: [run-workflow.md](run-workflow.md#required-github-evidence-and-a-paused-run).
+checkpoint limitations: [run-workflow.md](run-workflow.md#required-evidence-and-a-paused-run).
 
 ## Orchestrator delegation contract (NON-NEGOTIABLE)
 
@@ -31,7 +38,7 @@ The orchestrator MUST NOT:
 - Build, test, review, or fix issues itself. All product work is delegated to `claude -p` workers via `dispatch_lane`.
 - Patch the dispatcher script or skill files unless the user explicitly asked for that change. Drift fixes belong in a follow-up issue, not a side-edit during a run dispatch.
 - Wait for workers to finish. Workers run in their own contexts and write evidence back to the issue + PR. The orchestrator's output to the user is the dispatch confirmation, not the run result.
-- Hold context for multi-card progress. Workers own the state machine via the GitHub Project board + assignee mutex + inflight lock files.
+- Hold context for multi-card progress. Workers own the state machine via the project board + assignee mutex + inflight lock files.
 
 If a problem surfaces during the run (bug in the dispatcher, missing skill, stuck card), the orchestrator should: (a) capture the symptom, (b) tell the user what they observed, (c) wait for explicit approval before touching anything. **Do not silently expand the task into "fix the dispatcher while you're at it" — that's the orchestrator becoming a worker.**
 
@@ -42,7 +49,7 @@ When the user asks for diagnostics or a fix, prefer dispatching a focused `claud
 ```
 🤖 super-board run
 ─────────────────────────────────────────────────────────
-Purpose: the autonomous loop. Drains your GitHub Project board.
+Purpose: the autonomous loop. Drains your project board.
 
 Progress: ✅ onboard  →  ✅ lint  →  🤖 run (you are here)
 ─────────────────────────────────────────────────────────
@@ -63,7 +70,7 @@ bounded receipt and delegate the external skill after normal final reconciliatio
 | Usable verification commands | Run `python3 .claude/bin/super-board-verification-ready.py --config <config>`. Exit 9 halts setup before dispatch: configure the owning project's checks, then restart explicitly. |
 | Active config exists | Halt: "Run `super-board onboard` first." |
 | Project + required columns exist | Halt: "Project / columns missing. Run `super-board onboard` to repair." |
-| `gh auth` valid with required scopes | Halt: "Re-auth: `gh auth refresh -s project,read:project,repo`." |
+| Forge login valid (`auth status`; board readable) | Halt with its error. How to sign in again is in your forge's notes (`forge/github.md` → "Signing in"). |
 | `pre-flight.md` all items `[✓]` | Halt: "Pre-flight incomplete — fix these: [list]." |
 | No issues missing ACs in active columns | Halt: "N issues need clarification. Run `super-board lint`." |
 | Clean git working tree on base branch | Halt: "Working tree dirty. Stash or commit before running." |
@@ -72,7 +79,7 @@ bounded receipt and delegate the external skill after normal final reconciliatio
 | Production-merge guard | If `base_branch == "main"` AND `human_approves_merge == false` AND `merge_policy.default != "human"` AND `merge_policy.allow_auto_on_production != true` AND production-detection signals fire (see onboard → base branch), halt with: `🛡 Refusing to start: would auto-merge to production main. Set merge_policy.default: "human", switch base_branch to staging, or re-run super-board onboard to opt in explicitly.` |
 | Orphan-worker scan (added 2026-05-22 after #381 worker storm) | `pgrep -f 'claude -p .*super-board run'` must return zero. If any super-board worker is already alive from a prior crashed run, halt with: `🛑 ${N} super-board workers already running. Stop them first: pkill -f 'claude -p .*super-board run'`. The dispatcher must never run while orphan workers exist — they will collide on assignee claims and produce duplicate PRs. |
 | Database reach | Run every `migrations.checks[env]` for an env in `allowed_envs` (read-only, e.g. `supabase migration list --db-url …`). On failure halt with its error: "Migrate URL for <env> does not connect — fix it before a wave builds work the gate cannot land." |
-| GraphQL rate-limit guard | Before each tick, `sb_gh_guard_check` (super-board-gh-guard.sh — it reads GraphQL's own `rateLimit`, because `gh api rate_limit` misreports the GraphQL bucket). If GraphQL remaining < 200, sleep until reset. Prevents the runner from dying mid-loop when the user has burned quota in another tool. |
+| Rate-limit guard | Before each tick, `run guard 200`. When the quota is nearly gone it sleeps until the reset. Prevents the runner from dying mid-loop when the user has burned quota in another tool. |
 
 ## Lanes and label routing
 
@@ -124,7 +131,7 @@ A live site with no repo is not a board. `/super-qa <url>` tests it on its own.
 - **Never dispatch multiple workers from the same column just because that column has a backlog.** If all cards are in `Ready`, the runner dispatches exactly one worker for the top card — a Builder, or a Tester when the card is labelled `qa` — until it exits.
 - **Mixed-column example:** if `Ready`, `QA`, and `Review` each contain cards and all lanes are idle, the runner dispatches three workers: one Builder from `Ready`, one Tester from `QA`, and one Reviewer from `Review`.
 - **Downstream-first priority:** when multiple lanes are available, dispatch Review before QA before Ready/Build, so finished work gets closed before new build work starts.
-- **Lane idle gate:** a lane is eligible only when its prior worker process has exited. The runner must track lane PIDs or an equivalent lane lease; GitHub issue assignees are per-card mutexes, not lane-capacity controls.
+- **Lane idle gate:** a lane is eligible only when its prior worker process has exited. The runner must track lane PIDs or an equivalent lane lease; issue claims are per-card mutexes, not lane-capacity controls.
 
 This means a board with 30 cards in `Ready` and zero elsewhere does **not** start 3 Builder sessions. It starts one Builder. As that Builder moves its card to `QA` and exits, the next tick can start one new Builder for the next `Ready` card and one Tester for the first `QA` card, because those are different lanes.
 
@@ -175,7 +182,7 @@ read it — re-read, then redo the edit. Builder opens the PR with every block f
 - **Who:** <who sees it>
 - **What happened:** <one line>
 
-![<page> · desktop](https://github.com/<OWNER>/<REPO>/raw/<sha>/<path>.png)
+![<page> · desktop](<raw url of a committed .png>)
 <!-- /sb:problem -->
 
 <!-- sb:solution -->
@@ -241,9 +248,9 @@ e2e/streaming/ttfb.spec.ts:18   [qa] [issue] spec asserts status only — add a 
 |---|---|---|
 | Builder (Building → QA) | All `[builder]` threads on this PR | Stay in Building, fix, then exit |
 | Tester (QA → Review) | All `[qa]` threads on this PR | Stay in QA, fix, then exit |
-| Reviewer (approving merge) | All findings and human requests; any conversations GitHub requires resolved | Bounce: `[builder]` open → Ready; `[qa]` open → QA; unresolved human decision → Blocked |
+| Reviewer (approving merge) | All findings and human requests; any conversations the forge requires resolved | Bounce: `[builder]` open → Ready; `[qa]` open → QA; unresolved human decision → Blocked |
 
-Threads are resolved via `gh api graphql` `resolveReviewThread` mutation when the fix is committed.
+`change threads <PR>` lists them with their ids; `change resolve <PR> <thread>` resolves one when the fix is committed.
 
 ## Lane lifecycles (per card)
 
@@ -256,8 +263,8 @@ cards, before `runLane('build')`. Legacy `claude-p` backend: the Builder runs it
 in a sub-agent, before touching a worktree.
 
 ```
-[ ] source .claude/bin/super-board-gh-guard.sh; sb_gh_guard_check 200
-[ ] build the in-flight list: .claude/bin/super-board-card.sh --config <cfg> items (one call) → [{number,title,status}] for
+[ ] .claude/bin/super-board-forge.py run guard 200
+[ ] build the in-flight list: .claude/bin/super-board-forge.py card list --config <cfg> (one call) → [{number,title,status}] for
     Building / QA / Review / Ready cards; save it to a temp file
 [ ] bash .claude/bin/super-board-preflight.sh --repo <owner/name> --issues <N[,M…]> \
          --inflight <file> [--files <paths you expect to touch>]
@@ -351,25 +358,29 @@ Record uncovered/stale optional coverage alongside ordinary issue AC checks.
 
 #### Screenshot embed format (mandatory on every QA exit — added 2026-05-22)
 
-Inline screenshots in the GitHub comment using raw-URL markdown so they render directly on the issue/PR page without anyone having to clone the repo:
+Inline screenshots in the comment using raw-URL markdown so they render directly on the issue/PR page without anyone having to clone the repo:
 
 ```markdown
 | Viewport | Screenshot |
 |---|---|
-| Desktop 1920×1080 | ![desktop](https://github.com/<OWNER>/<REPO>/raw/<SHA>/docs/super-board/runs/issue-<N>-qa-v<V>/desktop.png) |
-| Tablet 1024×768  | ![tablet](https://github.com/<OWNER>/<REPO>/raw/<SHA>/docs/super-board/runs/issue-<N>-qa-v<V>/tablet.png) |
-| Mobile 375×667   | ![mobile](https://github.com/<OWNER>/<REPO>/raw/<SHA>/docs/super-board/runs/issue-<N>-qa-v<V>/mobile.png) |
+| Desktop 1920×1080 | ![desktop](<raw url of desktop.png>) |
+| Tablet 1024×768  | ![tablet](<raw url of tablet.png>) |
+| Mobile 375×667   | ![mobile](<raw url of mobile.png>) |
 ```
 
-Substitution rules:
-- `<OWNER>/<REPO>` — read from `git remote get-url origin` (parse owner/name).
-- `<SHA>` — the commit that added the screenshots (`git rev-parse HEAD` right after committing them), never a branch name: the branch is deleted on merge and a branch URL breaks. Push before you post.
+Get the URLs, one per file, with:
+
+```bash
+.claude/bin/super-board-forge.py repo raw-url --sha "$(git rev-parse HEAD)" docs/super-board/runs/issue-<N>-qa-v<V>/{desktop,tablet,mobile}.png
+```
+
+- The sha is the commit that added the screenshots (`git rev-parse HEAD` right after committing them), never a branch name: the branch is deleted on merge and a branch URL breaks. Push (`change push`), then post.
 - `<N>` and `<V>` — issue number + QA version (`v1`, `v2`, ...).
 - File names — keep them stable and descriptive (`desktop.png`, `tablet.png`, `mobile.png`, or `before-fix-desktop.png` / `after-fix-desktop.png` for rebuild-pass cases).
 
 For non-visual ACs (API tests, migration SQL, etc.), skip the screenshot block but keep the evidence-path line. Tests output (logs, REPORT.md) still goes in the evidence folder.
 
-If a screenshot file is >5MB, downscale to ≤1920px wide before committing; GitHub's image rendering chokes on huge images.
+If a screenshot file is >5MB, downscale to ≤1920px wide before committing; image rendering chokes on huge images.
 
 ### Tester (rebuild — when Reviewer bounced for `[qa]` thread fixes)
 
@@ -387,7 +398,7 @@ If a screenshot file is >5MB, downscale to ≤1920px wide before committing; Git
 2. **Gate 1** — scan PR threads and their replies. [PR author notes](pr-author-notes.md)
    alone are explanations, not findings. Human questions or change requests in those
    threads still follow the normal review/blocking flow; the marker exempts no replies.
-   Never auto-resolve them or bypass GitHub's conversation-resolution requirements.
+   Never auto-resolve them or bypass the forge's conversation-resolution requirements.
    If ANY unresolved finding:
    - `[builder]` open → comment, move card Review → Ready.
    - `[qa]` open → comment, move card Review → QA.
@@ -396,8 +407,8 @@ If a screenshot file is >5MB, downscale to ≤1920px wide before committing; Git
 3. Read the issue ACs and the raw diff (code + test files) FIRST and write 2–4 hypotheses of your own — what must hold, where it would break. Only then read the PR description, the `[builder] [report]` comment and Tester's handoff, and check each claim like a hypothesis. Spot-check Tester's evidence (one screenshot at least), read CLAUDE.md / AGENTS.md.
 3b. **Prior-report check (review remembers — added 2.5.0).** Load the last Reviewer report on this PR as `prior_report`. One call:
    ```
-   gh pr view <PR> --json comments \
-     --jq '[.comments[] | select(.body | contains("<!-- super-review:report -->"))] | last | {url, body} // {}'
+   .claude/bin/super-board-forge.py change get <PR> --fields comments --config <cfg> \
+     | jq '[.comments[] | select(.body | contains("<!-- super-review:report -->"))] | last | {url, body} // {}'
    ```
    - Empty → first review of this card. Skip to step 4; behave exactly as before.
    - Non-empty → the card was bounced and rebuilt. **Round 1** walks every finding in `prior_report` and marks each one `fixed` / `not fixed` / `no longer applies` (code it pointed at is gone or the AC changed), citing the file:line that proves it. A resolved thread is not proof — check the code.
@@ -413,7 +424,7 @@ If a screenshot file is >5MB, downscale to ≤1920px wide before committing; Git
 6. **Adversarial mode** (per `truth_gate`): when triggered, spawn 2 sub-agents in parallel:
    - **Code-grounder** — verify cited file:line still exists and matches claims.
    - **Historian** — `git blame` the changed lines, check for ADRs / prior incidents.
-   - **Budget cap (added 2026-05-22): each sub-agent ≤50 gh calls.** Prefer local `git blame` / `git log` over `gh api graphql`. If a sub-agent needs >50 calls to reach confidence, it returns `confidence: "insufficient_data"` and the Reviewer flags the card as 🛡 truth-check inconclusive instead of burning the shared quota. See `rate-limit-etiquette.md`.
+   - **Budget cap (added 2026-05-22): each sub-agent ≤50 forge calls.** Prefer local `git blame` / `git log`. If a sub-agent needs >50 calls to reach confidence, it returns `confidence: "insufficient_data"` and the Reviewer flags the card as 🛡 truth-check inconclusive instead of burning the shared quota. See `rate-limit-etiquette.md`.
    - **Brief:** use the fixed sub-agent brief in super-review → "Adversarial mode" verbatim. Never write your own. It states that Over-engineering is Should fix, never Blocker on its own, and never lowers confidence.
    - Aggregate into a confidence score (0-100). Compare against `config.truth_threshold` (default 70).
    - **Below threshold** — Reviewer MUST NOT approve. Open a `[reviewer]`-prefixed PR thread quoting the lowest-confidence sub-agent finding, write the full Block template comment (see §4 Block/Skip), move card Review → Blocked with reason tag 🛡 truth-check failed (confidence X/100). The card stays Blocked until human review; the bot's "Why I cannot decide" line names the specific sub-agent finding it could not confirm.
@@ -424,9 +435,9 @@ If a screenshot file is >5MB, downscale to ≤1920px wide before committing; Git
    - **Over-engineering only** (from `ponytail:ponytail-review`, see super-review step 3) → list it in the report, open no thread, and carry on to the merge decision; it never bounces a card alone. When the card bounces for another finding anyway, open a `[builder]` thread for each Over-engineering finding too, so the rebuild trims it.
    - **Code-side new finding** → open new `[builder]`-prefixed PR thread, comment, move card Review → Ready (label `loop:rebuild-N`).
    - **Test-side new finding** → open new `[qa]`-prefixed PR thread, comment, move card Review → QA (label `loop:rebuild-N`).
-   - **CI-budget block (💳, added 2026-05-22)** — if remote CI jobs `failed_to_start` due to `Actions budget` AND `config.auto_merge_on_ci_budget_block` is true AND local-evidence is strong (truth ≥ threshold, Tester suite green on rerun in step 5, all `[builder]`/`[qa]` threads clean) → **squash-merge anyway** on local evidence; do NOT move to Blocked. Write the PR's `redcheck` block (`> [!WARNING]` · `🔴 Merged with a failing check: <check> · CI budget block`) and a `[reviewer] [report] ✅ merged · CI-budget bypass` comment on the PR and the issue citing: (a) the failed CI run ID, (b) the Tester pass-count, (c) the truth-gate score. Reason: CI failure-to-start ≠ test failure; with strong local evidence, parking the card wastes pipeline time. This bypass is ONLY for `💳` — never for `🛡` truth-fail, `🔐` missing creds, or `🧑` human-only decisions.
+   - **CI-budget block (💳, GitHub only, added 2026-05-22; `forge/github.md` → "CI that never started" shows how to tell)** — if remote CI jobs `failed_to_start` due to `Actions budget` AND `config.auto_merge_on_ci_budget_block` is true AND local-evidence is strong (truth ≥ threshold, Tester suite green on rerun in step 5, all `[builder]`/`[qa]` threads clean) → **squash-merge anyway** on local evidence; do NOT move to Blocked. Write the PR's `redcheck` block (`> [!WARNING]` · `🔴 Merged with a failing check: <check> · CI budget block`) and a `[reviewer] [report] ✅ merged · CI-budget bypass` comment on the PR and the issue citing: (a) the failed CI run ID, (b) the Tester pass-count, (c) the truth-gate score. Reason: CI failure-to-start ≠ test failure; with strong local evidence, parking the card wastes pipeline time. This bypass is ONLY for `💳` — never for `🛡` truth-fail, `🔐` missing creds, or `🧑` human-only decisions.
    - **Human-gate / Blocker finding (destructive schema, API contract, money, auth, live-DB migration) / rebuild cap hit (config.rebuild_cap)** → write the full Block template (see §4), move card Review → Blocked. A clean PR that only *touches* money, auth or schema is not a blocker — run the merge protocol; the gate's `merge_policy` routes it to a human (exit 7 → 🙋 Blocked).
-8. Write the **Reviewer report** on every exit from step 3b on — bounce, block, human gate, merge (a Gate 1 thread bounce reviews nothing and writes none). It is ONE comment per PR, **edited in place** each round: find it by the marker (step 3b's lookup, plus `.url` — the number after `#issuecomment-` is its id) and `gh api -X PATCH repos/<owner>/<repo>/issues/comments/<id> -F body=@<file>`; post a new comment only when none exists. It is what step 3b reads next time, so the first line is the stable marker and every finding keeps its id (writing-standard.md § 4):
+8. Write the **Reviewer report** on every exit from step 3b on — bounce, block, human gate, merge (a Gate 1 thread bounce reviews nothing and writes none). It is ONE comment per PR, **edited in place** each round: find it by the marker (step 3b's lookup, which also gives its `url`) and `change comment <PR> --edit <url> --body-file <file>`; post a new comment only when none exists. It is what step 3b reads next time, so the first line is the stable marker and every finding keeps its id (writing-standard.md § 4):
 
    ```
    <!-- super-review:report -->
@@ -447,38 +458,37 @@ If a screenshot file is >5MB, downscale to ≤1920px wide before committing; Git
 
 ### Merge protocol (Reviewer only — added 2026-08-06, issue #9)
 
-Builder opens every PR as a **draft**, and GitHub will not merge a draft: `gh pr merge --auto`
-on a draft queues forever and never fires. A run that skipped this step produced two
+Builder opens every PR as a **draft**, and a draft does not merge. A run that skipped this step produced two
 substantial builds and landed **zero commits on `main` in six hours**. The Reviewer must
 walk these steps in order, and the card **must not reach Done until the merge is confirmed
 on the base branch**.
 
 ```
-1. Mark ready      gh pr ready <PR>                     # idempotent; no-op if already ready
-2. Merge through the gate (step 5), pinned to the reviewed head — never a bare
-   `gh pr merge`. The gate applies `merge_policy` (who merges; `default: "human"`
+1. Mark ready      .claude/bin/super-board-forge.py change ready <PR>     # idempotent; no-op if already ready
+2. Merge through the gate (step 5), pinned to the reviewed head — never by
+   any other way to merge. The gate applies `merge_policy` (who merges; `default: "human"`
    keeps a person on every merge) and `migrations` (which databases the robot may
    migrate) itself; the Reviewer does not second-guess either, it routes the exit code.
 3. Confirm the merge LANDED, do not trust the exit code:
-     gh pr view <PR> --json state,mergeCommit -q '.state + " " + (.mergeCommit.oid // "none")'
-     Expect: MERGED <sha>.  Then verify the sha is reachable from the base branch:
+     .claude/bin/super-board-forge.py change get <PR> --fields state,mergeCommit
+     Expect: state MERGED and a mergeCommit.oid.  Then verify the sha is reachable from the base branch:
      git fetch origin <base> && git merge-base --is-ancestor <sha> origin/<base>
-4. Only after step 3 passes: close the issue, move card Review → Done, rewrite `status` (`> [!TIP]` ✅ Merged) and append the `history` row, post the `[reviewer] [report] ✅ merged` comment
+4. Only after step 3 passes: close the issue (`issue close <N>`), move card Review → Done, rewrite `status` (`> [!TIP]` ✅ Merged) and append the `history` row, post the `[reviewer] [report] ✅ merged` comment
    citing the merge commit sha.
-5. Merge through the gate, never with a bare `gh pr merge`. Record the head you
+5. Merge through the gate, never by any other way to merge. Record the head you
    reviewed when review passes, and hand it to the gate:
-     HEAD=$(gh pr view <N> --json headRefOid -q .headRefOid)   # at the moment review passes
+     HEAD=$(.claude/bin/super-board-forge.py change get <N> --fields headRefOid | jq -r .headRefOid)   # at the moment review passes
      bash .claude/bin/super-board-merge-gate.sh --config <config> --pr <N> --expect-head "$HEAD" \
        --subject "<PR title>" --body-file <msg.md>
    <msg.md> = the PR's commit bullets, deduplicated, plus `Closes #<issue>` (writing-standard.md § 1).
    The gate takes the merge mutex, checks the PR head is still $HEAD, merges the CURRENT
    base into a scratch worktree at $HEAD, runs `config.verify_commands`, and only then
-   squash-merges with `--match-head-commit $HEAD`. After a merge it runs `cleanup-wt --post-merge`
+   squash-merges pinned to $HEAD. After a merge it runs `cleanup-wt --post-merge`
    when the `.claude/hooks/cleanup-wt.py` hook is installed (local only; a cleanup failure never changes the exit). Route by exit code:
      9 → verification-readiness: halt the run and preserve card, approval, claims, and worktree. Repair `config.verify_commands` with the project's real checks, then restart explicitly. Never bounce to Build, retry a rebase, or bypass the gate.
      0 → merged; continue to step 4
      2 → the branch no longer builds against the base → **rebase pass** (see below)
-     3 → GitHub refused after a green verify (branch protection, required check)
+     3 → the forge refused after a green verify (branch protection, required check)
           → Blocked with the §4 template; this one really is a human's
      4 → another card holds the merge lock → leave the card in Review, next wave retries
      5 → the base does not merge in cleanly → **rebase pass** (see below)
@@ -567,8 +577,8 @@ Local tests: npx playwright test e2e/streaming
 
 | Viewport | Screenshot |
 |---|---|
-| Desktop 1920×1080 | ![desktop](https://github.com/<OWNER>/<REPO>/raw/<SHA>/docs/super-board/runs/issue-42-qa-v1/desktop.png) |
-| Mobile 375×667 | ![mobile](https://github.com/<OWNER>/<REPO>/raw/<SHA>/docs/super-board/runs/issue-42-qa-v1/mobile.png) |
+| Desktop 1920×1080 | ![desktop](<raw url of desktop.png>) |
+| Mobile 375×667 | ![mobile](<raw url of mobile.png>) |
 ```
 
 A pass uses the same table with screenshots of the **working** UI per AC.
@@ -589,7 +599,7 @@ column.
 ## Per-tick logic (~30s cadence)
 
 ```
-1. Refresh project items + column counts via gh api
+1. Refresh project items + column counts (`card list`)
 2. Re-validate preconditions (auth, pre-flight, columns)
 3. Downstream-first dispatch by lane capacity:
    ├─ Review has cards + Reviewer idle → dispatch top of Review
@@ -599,7 +609,7 @@ column.
 
    Allocation rule: at most ONE worker per lane at a time.
    Max concurrency = 3 total workers (Builder + Tester + Reviewer),
-   but never 3 Builders from a Ready backlog. GitHub issue assignees prevent two workers claiming the same card;
+   but never 3 Builders from a Ready backlog. `issue claim` keeps two workers off the same card;
    the runner still must track lane idleness separately to prevent multiple
    same-lane workers.
 4. Wait for any lane to finish OR 30s timeout
@@ -609,28 +619,28 @@ column.
 
 ## Worker contract (every lane on claim)
 
-Claim uses a **GitHub Issue assignee mutex** — atomic compare-and-set via `gh issue edit --add-assignee`. Labels are descriptive only; the assignee is the lock.
+A claim is the bot's name as **assignee** on the issue, taken with `issue claim`. Assigning alone is not a lock: an issue can hold several assignees and adding one does not fail when another is there. So `issue claim` reads the list back and wins only when the bot is alone on it. Labels are descriptive only.
 
 ```
-1. ATTEMPT CLAIM (atomic):
-   ├─ `gh issue edit <N> --add-assignee super-board-bot[bot]`
-   │      (if a different assignee is already set → 422; treat as "already claimed")
-   ├─ On 422 / conflict → another worker has it; skip this dispatch.
-   └─ On success → continue. Apply descriptive label
+1. ATTEMPT CLAIM:
+   ├─ `issue claim <N>` (assigns the bot, then checks that nobody else did)
+   ├─ Exit 11 → another worker has it, own name already taken off again; skip this dispatch.
+   ├─ Exit 79 → unclear; the run halts. Do not claim again.
+   └─ Exit 0 → continue. Apply descriptive label
        (loop:in-build / loop:in-qa / loop:in-review) for UI clarity only.
 2. SANITY CHECK: issue body has `## Acceptance Criteria` with ≥1 bullet
    ├─ Missing → write the full Block template (see §4) with reason ❓
-   │           release claim (`gh issue edit --remove-assignee`)
+   │           release claim (`issue release <N>`)
    │           move card to Blocked, continue with next card.
    └─ Present → proceed.
 3. Do the lane's work (build / QA / review).
 4. If this lane opened a PR or pushed changes, refresh [PR author notes](pr-author-notes.md).
    Comment evidence on issue + PR (writing-standard.md § 4) and rewrite your PR body blocks.
 5. Move card to next column (or Blocked with the full §4 template; dropped on purpose → closed, Done, 🤷 comment).
-6. RELEASE CLAIM (`gh issue edit --remove-assignee super-board-bot[bot]`) and remove descriptive label.
+6. RELEASE CLAIM (`issue release <N>`) and remove descriptive label.
 ```
 
-The `super-board-bot[bot]` identity is either (a) a GitHub App installed on the repo, or (b) the user's own account on solo projects — onboard step 2 picks which. The assignee mutex is reliable because GitHub serializes assignee writes per issue.
+The bot is `notifications.bot_identity` in the config: a robot account, or the user's own account on solo projects — onboard step 2 picks which. Without one, claim and release do nothing. Two sessions that share one bot cannot tell each other's claims apart; the locks below cover that.
 
 ### Anti-zombie addendum (added 2026-05-22 after #381 worker storm)
 
@@ -643,7 +653,7 @@ The dispatcher MUST also:
 3. **Cap one worker per lane** — track `BUILD_PID` / `QA_PID` / `REVIEW_PID`; do not dispatch to a lane whose prior PID is still alive.
 4. **Reap stale locks each tick** — `reap_finished_locks` removes any lock whose PID no longer exists.
 5. **Orphan-scan on startup** — refuse to start if any `claude -p .*super-board run` worker is already running from a prior crashed dispatcher.
-6. **One board read per tick** — `super-board-card.sh items` once per tick, not per column lookup (~1 GraphQL point per 100 cards).
+6. **One board read per tick** — `card list` once per tick, not per column lookup.
 
 The three locks (assignee, in-flight file, lane PID) are defense in depth: any one of them alone has a race window; together they make a duplicate dispatch effectively impossible.
 
@@ -764,30 +774,28 @@ Records: config used, columns, target, per-card history (claim → completion �
 - **Block-rate alert** — when Blocked count exceeds `config.block_rate_alert_pct` of initial Ready: ping with breakdown ("11/30 Ready cards blocked: 🔐×6, 💳×3, ❓×2 — see project board"). One-shot per run (does not re-fire).
 - **Final** — end column counts, total moved to Done, blockers (with reason-tag breakdown), total wall-clock.
 
-## Worker rate-limit etiquette (read before any burst of gh calls)
+## Worker rate-limit etiquette (read before any burst of forge calls)
 
-Workers share the dispatcher's gh-auth token bucket. The dispatcher's `gh_rate_guard` does NOT protect worker traffic. Every worker MUST follow `rate-limit-etiquette.md` (in this directory):
+Workers share the dispatcher's login and its limits. The dispatcher's `gh_rate_guard` does NOT protect worker traffic. Every worker MUST follow `rate-limit-etiquette.md` (in this directory):
 
-- Move and read cards with `.claude/bin/super-board-card.sh --config <cfg> move <issue> <Status>` / `status <issue>` — 1 GraphQL point. Every "move card X → Y" in the lifecycles above means this call. Comments, labels and PR reads go over REST (`rate-limit-etiquette.md` → "Price list").
-
-- Source `scripts/super-board-gh-guard.sh` at worker start.
-- Call `sb_gh_guard_check 200` before any burst of gh calls (thread reads, sub-agent spawn, exit verification).
-- Adversarial sub-agents are capped at 50 gh calls each — prefer `git blame` (local) over `gh api graphql`.
-- Final PR handoff comment MUST include `gh-quota-on-exit: graphql=<n>/5000 rest=<n>/5000` (use `sb_gh_guard_summary`).
-- On 403 / secondary-rate-limit: sleep 60s, re-check at threshold 500, then resume.
+- Every "move card X → Y" in the lifecycles above means `card move <issue> <Status>`; read one card with `card status <issue>`.
+- Call `run guard 200` at worker start and before any burst of calls (thread reads, sub-agent spawn, exit verification).
+- Adversarial sub-agents are capped at 50 forge calls each — prefer `git blame` (local).
+- Final PR handoff comment MUST include the `gh-quota-on-exit:` line, copied from `run quota`.
+- What each verb costs, and what to do on a secondary limit: `forge/github.md` → "The hourly budget".
 
 ## Worker self-check (mandatory on exit, every lane)
 
 Before releasing the claim assignee and exiting, every worker MUST verify:
 
 - [ ] Issue comment AND PR comment both written (per "Commenting cadence" above).
-- [ ] Card column move's mutation returned success. **Trust the exit code of `super-board-card.sh move`** — a re-read of the board was the per-worker quota tax (`rate-limit-etiquette.md` §3). If the mutation returned non-zero, preserve its unknown outcome, leave the assignee in place, and pause the run locally. Reconcile the remote card state before any repeat; never blindly retry a write or depend on a successful halt comment.
-- [ ] Claim assignee released (`gh issue edit --remove-assignee <bot_identity>`) and the descriptive `loop:in-*` label removed.
+- [ ] Card column move's mutation returned success. **Trust the exit code of `card move`** — a re-read of the board was the per-worker quota tax (`rate-limit-etiquette.md` §2). If the mutation returned non-zero, preserve its unknown outcome, leave the assignee in place, and pause the run locally. Reconcile the remote card state before any repeat; never blindly retry a write or depend on a successful halt comment.
+- [ ] Claim released (`issue release <N>`) and the descriptive `loop:in-*` label removed.
 - [ ] On failure handoff: `root-cause-hash:` line is present in the PR handoff comment (per "Root-cause hash" above).
 - [ ] On Block/Skip exit: the full template from `block-template.md` is populated on BOTH the issue and the PR (if a PR exists); the reason emoji is one of the nine in the vocabulary table (🔐 💳 🔑 ❓ 🛡 🧑 🤷 📦 🎨).
 - [ ] `gh-quota-on-exit:` line appended to PR handoff comment.
 
-A worker that cannot satisfy this checklist must NOT release its claim. It either fixes the gap and re-checks, or — if the gap itself is structural (e.g., GitHub API refusing to move the card) — it leaves the assignee in place and writes a halt comment so the runner's "no progress for 3 ticks" gate can fire deterministically.
+A worker that cannot satisfy this checklist must NOT release its claim. It either fixes the gap and re-checks, or — if the gap itself is structural (e.g., the forge refusing to move the card) — it leaves the assignee in place and writes a halt comment so the runner's "no progress for 3 ticks" gate can fire deterministically.
 
 ### Known issue — multi-attempt card moves (added 2026-05-22)
 

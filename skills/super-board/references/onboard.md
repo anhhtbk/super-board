@@ -296,7 +296,7 @@ Write it atomically (temp file + rename) after every answer. A halt never loses 
    Folded details = ONE dim line under each, never a table:
       merge_policy.default auto · always_human: money, auth, schema · push guard on (main, master,
       <base>) · migrations.allowed_envs: test, staging
-      + Bash(gh project:*) + Bash(gh issue:*) + Bash(gh pr:*) + … (the --dry-run output, joined)
+      + Bash(.claude/bin/super-board-forge.py card move:*) + Bash(git status:*) + … (the --dry-run output, joined)
    Review each → ONE more AskUserQuestion call, up to three questions:
     a. "Merge" — "Who merges a change that passes review?" [Robot merges normal changes
        (Recommended) / I merge everything]; production base: the order flips, and robot-merges
@@ -320,7 +320,7 @@ Write it atomically (temp file + rename) after every answer. A halt never loses 
        and a just-reset password takes ~20 s to reach the pooler — retry once before calling it wrong.
    Permission lines: the base list in run-workflow.md → "Mid-run permission prompts", plus the
    merge lines when merge_policy.default is "auto" ("Bash(bash .claude/bin/super-board-merge-gate.sh:*)",
-   "Bash(gh pr merge:*)"), one "Bash(<migrate command>)" per allowed env, "Bash(bash
+   "Bash(.claude/bin/super-board-forge.py change merge:*)"), one "Bash(<migrate command>)" per allowed env, "Bash(bash
    .claude/bin/super-board-env-check.sh:*)" and the test runner. N counts what is NOT already in
    settings.json: `super-board-settings.py allow .claude/settings.json <rules…> --dry-run`.
 

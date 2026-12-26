@@ -21,7 +21,7 @@
   "project": {
     "owner": "<github-owner>",
     "title": "<project title on GitHub>",
-    // Required; `gh project` CLI takes number, not title (titles aren't unique).
+    // Required; a board is addressed by number, not title (titles aren't unique).
     "number": 0
   },
 
@@ -123,7 +123,8 @@
   // "human" explicitly when every merge should require human approval.
   //
   // On the workflow backend, `false` ALSO requires
-  // "Bash(bash .claude/bin/super-board-merge-gate.sh:*)" and "Bash(gh pr merge:*)"
+  // "Bash(bash .claude/bin/super-board-merge-gate.sh:*)" and
+  // "Bash(.claude/bin/super-board-forge.py change merge:*)"
   // in the session allowlist (onboard offers both as a diff) — without it every Reviewer stalls on an approval prompt
   // and nothing lands. See references/run-workflow.md → "Mid-run permission prompts".
   "human_approves_merge": false,
@@ -432,7 +433,7 @@
     // `super-board status` and `super-board run`. Recorded during onboard
     // step 11 as either `super-board-bot[bot]` (when a GitHub App is
     // installed on the repo) or the user's own GitHub login (solo projects).
-    // Pick during step 2 based on what `gh auth status` returned.
+    // Pick during step 2 based on what `super-board-forge.py auth status` returned.
     "bot_identity": "auto"
   }
 }

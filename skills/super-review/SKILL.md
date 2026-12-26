@@ -195,13 +195,12 @@ bounce forever on a moving target.
 `prior_report` is the newest PR comment carrying it:
 
 ```bash
-gh pr view <PR> --json comments \
-  --jq '[.comments[] | select(.body | contains("<!-- super-review:report -->"))] | last | {url, body} // {}'
+.claude/bin/super-board-forge.py change get <PR> --fields comments --config <cfg> \
+  | jq '[.comments[] | select(.body | contains("<!-- super-review:report -->"))] | last | {url, body} // {}'
 ```
 
-The number after `#issuecomment-` in `url` is the comment id. Write this round's report over it:
-`gh api -X PATCH repos/<owner>/<repo>/issues/comments/<id> -F body=@report.md`. One report per
-PR, edited in place, so the table carries every round's status.
+Write this round's report over it:
+`change comment <PR> --edit <url> --body-file report.md`. One report per PR, edited in place, so the table carries every round's status.
 
 Outside super-board (no PR), `prior_report` is whatever earlier review the caller hands you.
 
@@ -294,7 +293,7 @@ When invoked by super-board (env `SUPER_BOARD_RUN=1` or invocation contains "sup
 
 ### State protocol
 - Read from issue + PR comments + PR review threads.
-- **GitHub budget** — every "move card" is `.claude/bin/super-board-card.sh --config <cfg> move <N> <Status>` (1 GraphQL point; `gh project item-list` / `field-list` cost ~100–200). Comments, labels and PR reads go over REST; [rate-limit-etiquette.md](../super-board/references/rate-limit-etiquette.md) → "Price list" has the calls.
+- **Forge calls** — every read and write goes through `.claude/bin/super-board-forge.py <verb> … --config <cfg>`, never the forge's own CLI. `help --lane review --config <cfg>` prints this lane's verbs and exit codes; every "move card" is `card move <N> <Status>`. Budget: [rate-limit-etiquette.md](../super-board/references/rate-limit-etiquette.md).
 - Respect handed-down worktree at `.claude/worktrees/issue-<N>-review/` and branch `issue-<N>-<slug>`.
 
 ### Two card types
@@ -308,7 +307,7 @@ See `.claude/skills/super-board/references/run.md` → Reviewer. Summary of the 
 2. **Gate 1 — thread scan.** Read threads and replies. [PR author notes](../super-board/references/pr-author-notes.md)
    alone are explanations, not findings or approval. Human questions or change requests
    in those threads still follow the normal review/blocking flow; the marker exempts no
-   replies. Never auto-resolve them or bypass GitHub's conversation-resolution requirements.
+   replies. Never auto-resolve them or bypass the forge's conversation-resolution requirements.
    If ANY unresolved finding:
    - `[builder]` open → comment, move card Review → Ready.
    - `[qa]` open → comment, move card Review → QA.
@@ -342,16 +341,16 @@ See `.claude/skills/super-board/references/run.md` → Reviewer. Summary of the 
 
 ### Merge protocol — Done means merged
 
-Builder opens PRs as **drafts**, and GitHub never auto-merges a draft. Skipping the
-`gh pr ready` step is why a six-hour run landed zero commits on `main` while producing
+Builder opens PRs as **drafts**, and a forge never merges a draft. Skipping the
+`change ready` step is why a six-hour run landed zero commits on `main` while producing
 two complete builds. In order, no shortcuts:
 
-1. `gh pr ready <PR>` — idempotent, safe on an already-ready PR.
+1. `change ready <PR>` — idempotent, safe on an already-ready PR.
 2. Merge through the gate, pinned to the head you reviewed (`merge_policy.default: "human"`
    keeps a person on every merge — the gate returns exit 7 below):
-   record `gh pr view <PR> --json headRefOid` when review passes, then
+   record `change get <PR> --fields headRefOid` when review passes, then
    `super-board-merge-gate.sh --config <cfg> --pr <PR> --expect-head <sha> --subject "<PR title>"
-   --body-file <msg.md>` (it merges with `--match-head-commit`; the message is the PR title plus the
+   --body-file <msg.md>` (it merges exactly that head; the message is the PR title plus the
    commit bullets and `Closes #N` — writing-standard.md § 1). Exit 6 = the head moved after review → your evidence is void;
    leave the card in **Review** with a `[reviewer]` comment naming both shas.
    The gate owns the merge decision (config `merge_policy`, `migrations`):
@@ -375,12 +374,12 @@ two complete builds. In order, no shortcuts:
    - The rule in one line: the robot migrates the databases it was allowed to test its
      work; live databases, money, auth and destructive schema changes wait for a person.
 3. **Confirm the merge landed** — never trust the merge command's exit code:
-   **Exit 79 — required GitHub evidence unavailable:** stop the current run. Leave
+   **Exit 79 — required evidence unavailable:** stop the current run. Leave
    the card, approval, claims, and worktree intact. Report the local halt reason;
    do not classify missing data as safe, bounce it to Build, or post a new approval
-   request. Explicit recovery is in run-workflow.md → Required GitHub evidence.
+   request. Explicit recovery is in run-workflow.md → Required evidence and a paused run.
 
-   `gh pr view <PR> --json state,mergeCommit` must report `MERGED` plus a commit sha,
+   `change get <PR> --fields state,mergeCommit` must report `MERGED` plus a commit sha,
    and that sha must be an ancestor of the base branch
    (`git merge-base --is-ancestor <sha> origin/<base>`).
 4. Only then: close the issue, move card Review → **Done**, post the ✅ comment citing
@@ -426,7 +425,7 @@ builder's summary below, as claims to check, not as the frame.
 ACs: <paste>
 Diff: <merge-base diff or path to it>
 Builder's summary (claims): <paste>
-Budget: at most 50 gh calls; prefer local git. Over budget: confidence "insufficient_data".
+Budget: at most 50 forge calls; prefer local git. Over budget: confidence "insufficient_data".
 Class every finding: Gap / Bug / Verification miss / Scope drift / Over-engineering / No issue.
 Severity: Blocker / Should fix / Nit.
 Over-engineering is ALWAYS Should fix and NEVER Blocker on its own. It does not lower your

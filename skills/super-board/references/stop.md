@@ -24,7 +24,7 @@ Progress: ✅ onboard  →  ✅ run  →  🛑 stop (you are here)
 |---|---|
 | Active config exists (arg or `.claude/super-board/active`) | Exit 64: usage hint |
 | Config file readable | Exit 66: "config not found" |
-| `gh auth` valid | Continue anyway — comments may fail, kills still work |
+| Forge login valid (`auth status`) | Continue anyway — comments may fail, kills still work |
 
 Nothing else. Stop is intentionally tolerant — its job is to bring the system to rest, not to enforce policy.
 
@@ -38,14 +38,14 @@ Nothing else. Stop is intentionally tolerant — its job is to bring the system 
 
 1. **Look up branch + PR**
    - `git branch -a --list "*issue-<N>-*"` → latest commit on the issue branch.
-   - `gh pr list --search "head:issue-<N>-*"` → PR number, if any.
+   - `.claude/bin/super-board-forge.py change list --head-prefix issue-<N>-` → PR number, if any.
 2. **Post the stop comment** on the issue AND (if it exists) the PR, in the comment format of
    writing-standard.md § 4 — header `[orchestrator] [report] 🛑 stopped · <lane> lane`, then:
    - Did: worker PID and timestamp.
    - ✅ Done: last commit on the branch (a recovery point; inspect the preserved worktree for later edits).
    - ❌ Not done: interrupted work may be uncommitted.
    - Next: `super-board run <slug>`.
-3. **Release the assignee mutex** on the issue (`gh issue edit --remove-assignee <bot>`).
+3. **Release the assignee mutex** on the issue (`.claude/bin/super-board-forge.py issue release <N>`).
 4. **Remove descriptive labels** (`loop:in-build`, `loop:in-qa`, `loop:in-review`) — best-effort.
 5. **SIGTERM the worker PID**, sleep 1s, SIGKILL if still alive.
 
@@ -60,9 +60,9 @@ Nothing else. Stop is intentionally tolerant — its job is to bring the system 
 
 - **Does not wait for workers to finish.** `claude -p` workers have no SIGTERM handler that flushes a partial commit. Worktree files remain, but unsaved in-memory work may be lost. Inspect uncommitted edits before resuming; restart recovery keeps dirty worktrees for inspection.
 - **Does not touch worktrees** under `.claude/worktrees/` or the legacy `.worktrees/` location. A legacy board worktree halts the next run until inspected/moved to the canonical folder; cleanup never force-removes it.
-- **Does not touch branches or PRs.** Both persist. State lives on the GitHub Project board — cards stay in whichever column they were in when stopped.
+- **Does not touch branches or PRs.** Both persist. State lives on the board — cards stay in whichever column they were in when stopped.
 - **Does not modify the config.** A stopped run is not a deactivated config; `.claude/super-board/active` is preserved.
-- **Does not bypass the GitHub assignee mutex.** It releases the mutex, then kills. If the GitHub API is unreachable, release is best-effort and the orphan-scan + reap-on-next-start covers the gap.
+- **Does not bypass the assignee mutex.** It releases the mutex, then kills. If the forge is unreachable, release is best-effort and the orphan-scan + reap-on-next-start covers the gap.
 
 ## Resume = run (no separate verb)
 
@@ -77,7 +77,7 @@ Resume cost: **one lane cycle per previously-in-flight card** (Builder ~5min, Te
 
 ## When to use stop
 
-- Need to step away and don't want workers consuming gh quota / Claude budget while idle.
+- Need to step away and don't want workers consuming API quota / Claude budget while idle.
 - Discovered a bug in the dispatcher / a skill and need to fix it before more cards process.
 - About to make a destructive board edit (column rename, project re-permission) that would break in-flight workers.
 - Rate limits, billing alerts, or any cross-cutting "stop everything" signal.
@@ -102,8 +102,8 @@ Per the cardinal orchestrator/worker rule:
 
 | Symptom | Cause | Recovery |
 |---|---|---|
-| `gh issue comment` fails | gh auth expired or network blip | Comments are best-effort. The kill + lock cleanup still happens. Manually note the stop in the issue later if needed. |
-| Assignee release fails (gh 403) | rate limit or auth | The next `super-board run` startup runs `reap_finished_locks` which sweeps stale assignees idempotently. No manual action needed. |
+| The stop comment fails | login expired or network blip | Comments are best-effort. The kill + lock cleanup still happens. Manually note the stop in the issue later if needed. |
+| Assignee release fails (exit 69) | rate limit or auth | The next `super-board run` startup runs `reap_finished_locks` which sweeps stale assignees idempotently. No manual action needed. |
 | Worker PID survives SIGKILL | extremely rare (kernel-level stuck process) | `ps aux \| grep claude -p` to confirm, then escalate via OS tools. |
 | Stop reports "nothing to stop" but `ps` shows live workers | dispatcher and workers were started by a different repo / different inflight dir | Run stop in the right repo OR `pkill -f 'super-board-run\.sh'` manually + `pkill -f 'claude -p .*super-board'`. |
 
