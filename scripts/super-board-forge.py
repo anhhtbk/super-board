@@ -29,8 +29,19 @@ Verbs
                               --no-read-back: skip the check. --bot: default is the config's bot
   issue release <n>           remove the bot's claim. No bot: claim and release do nothing
   label ensure <name>         create a label; --color
-  change list                 by --state open|merged|closed|all, --limit n (default 100)
+  change get <n>              one change
+  change list                 by --state open|merged|closed|all, --limit n (default 100).
+                              --head-prefix: the numbers of the open changes on such branches
+  change diff <n>             the full diff, checked against --meta <file>: the output of
+                              change get --fields labels,files,additions,deletions,changedFiles,body
+  change body <n>             the body and the head it belongs to; --body-file writes it
+  change comment <n>          --body or --body-file
+  change threads <n>          the review threads and whether they are resolved
+  change history              merged changes with their discussion; --since <date>, --max n
+  change push                 push the branch checked out here, or in --worktree <dir>
+  change prune <branch>...    delete remote branches
   repo get                    the repo this board uses; --live asks the forge itself
+  repo raw-url <path>...      image URLs pinned to the commit --sha, one per line. Offline
   run check                   exit 79 when the run is halted
   run halt <reason>           write the halt file (always exits 79)
   run resume                  clear it after the check its reason needs
@@ -77,6 +88,7 @@ PARTIAL = {'issue history': ('number', 'state', 'stateReason', 'body')}
 DEFAULTS = {
     'issue list': ('number', 'title', 'url', 'state', 'labels'),
     'change list': ('number', 'ref', 'title', 'url', 'state', 'headRefName'),
+    'change get': ('number', 'ref', 'title', 'body', 'url', 'state', 'labels', 'headRefName', 'headRefOid', 'baseRefName', 'mergeCommit'),
 }
 
 
@@ -208,6 +220,11 @@ def halt_path():
     return load('super-board-github-read.py').halt_path()
 
 
+def connect(config=None, repo=None, best_effort=False):
+    """The adapter itself, for a Python caller that makes many calls."""
+    return adapter(Board(config, repo, best_effort))
+
+
 def adapter(board):
     if board.forge not in ADAPTERS:
         raise ForgeError(CONFIG, f'"forge": "{board.forge}" is not fully supported yet')
@@ -227,6 +244,12 @@ def positive(text):
     return int(text)
 
 
+def day(text):
+    if not re.fullmatch(r'\d{4}-\d\d-\d\d', text):
+        raise argparse.ArgumentTypeError(f'{text!r} is not a date like 2026-09-01')
+    return text
+
+
 def pick(kind, fields, data):
     """Only the asked-for fields, each present, null when the forge has none."""
     if isinstance(data, list):
@@ -237,6 +260,7 @@ def pick(kind, fields, data):
 NUMBER = (('number',), {'type': positive})
 BOT = (('--bot',), {})
 LIMIT = (('--limit',), {'type': positive, 'default': 100})
+BODY = [(('--body',), {}), (('--body-file',), {})]
 
 # verb: (object whose fields it returns or None, takes --best-effort, arguments)
 VERBS = {
@@ -249,12 +273,22 @@ VERBS = {
     'issue history': ('issue', True, []),
     'issue create': (None, True, [(('--title',), {'required': True}), (('--body-file',), {'required': True}),
                                   (('--label',), {'action': 'append', 'default': []})]),
-    'issue comment': (None, True, [NUMBER, (('--body',), {}), (('--body-file',), {})]),
+    'issue comment': (None, True, [NUMBER, *BODY]),
     'issue label': (None, True, [NUMBER, (('--add',), {'action': 'append', 'default': []}), (('--remove',), {'action': 'append', 'default': []})]),
     'issue claim': (None, True, [NUMBER, BOT, (('--no-read-back',), {'action': 'store_true'})]),
     'issue release': (None, True, [NUMBER, BOT]),
     'label ensure': (None, True, [(('name',), {}), (('--color',), {'required': True})]),
-    'change list': ('change', True, [(('--state',), {'choices': ('open', 'merged', 'closed', 'all'), 'default': 'open'}), LIMIT]),
+    'change list': ('change', True, [(('--state',), {'choices': ('open', 'merged', 'closed', 'all'), 'default': 'open'}), LIMIT,
+                                       (('--head-prefix',), {})]),
+    'change get': ('change', True, [NUMBER]),
+    'change diff': (None, True, [NUMBER, (('--meta',), {})]),
+    'change body': (None, True, [NUMBER, (('--body-file',), {})]),
+    'change comment': (None, True, [NUMBER, *BODY]),
+    'change threads': (None, True, [NUMBER]),
+    'change history': (None, True, [(('--since',), {'required': True, 'type': day}), (('--max',), {'type': positive, 'default': 200})]),
+    'change push': (None, True, [(('--worktree',), {})]),
+    'change prune': (None, True, [(('branches',), {'nargs': '+'})]),
+    'repo raw-url': (None, True, [(('--sha',), {'required': True}), (('paths',), {'nargs': '+'})]),
     'repo get': ('repo', True, [(('--live',), {'action': 'store_true'})]),
     'run check': (None, False, []),
     'run halt': (None, False, [(('reason',), {})]),
@@ -265,7 +299,7 @@ VERBS = {
 
 
 # verb: options of which exactly one must be given
-ONE_OF = {'board inspect': ('columns', 'id', 'title'), 'issue comment': ('body', 'body_file')}
+ONE_OF = {'board inspect': ('columns', 'id', 'title'), 'issue comment': ('body', 'body_file'), 'change comment': ('body', 'body_file')}
 
 
 def parse(argv):
@@ -306,7 +340,7 @@ def call(*argv):
     named = args.repo or name.startswith('run ') or getattr(args, 'live', False) or getattr(args, 'title', None)
     if board.config.get('ambiguous') and not named:
         raise ForgeError(CONFIG, board.config['ambiguous'])
-    data = getattr(adapter(board), name.replace(' ', '_'))(args)
+    data = getattr(adapter(board), re.sub('[ -]', '_', name))(args)
     return pick(kind, args.fields, data) if kind else data
 
 
@@ -323,7 +357,7 @@ def main(argv):
             print(f'[forge] {error}', file=sys.stderr)
         return error.code
     if isinstance(data, str):
-        print(data)
+        print(data, end='' if not data or data.endswith('\n') else '\n')
     elif data is not None:
         print(json.dumps(data, ensure_ascii=False))
     return 0

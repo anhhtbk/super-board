@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ui-refine-loop finish: commit the before/after screenshots to the refine branch
-# and print the PR's Before | After table, each image linked by a raw GitHub URL
+# and print the PR's Before | After table, each image linked by a raw forge URL
 # pinned to the commit sha (never a public upload site). Run after the loop.
 #
 #   pr-shots.sh --worktree <wt> --run <runDir> --slug <slug> --final <label>
@@ -15,7 +15,7 @@
 # --repo defaults to the origin remote. --no-commit only prints (for tests or
 # a re-run after the commit exists).
 #
-# Exit codes: 0 ok · 64 usage · 70 failed (no shots, no GitHub remote)
+# Exit codes: 0 ok · 64 usage · 70 failed (no shots, no usable remote)
 set -euo pipefail
 die() { echo "pr-shots: $1" >&2; exit "${2:-70}"; }
 
@@ -35,11 +35,12 @@ done
 [ -n "$WT" ] && [ -n "$RUN" ] && [ -n "$SLUG" ] && [ -n "$FINAL" ] || die "needs --worktree --run --slug --final" 64
 [ -d "$RUN/shots" ] || die "no shots dir at $RUN/shots" 70
 
-if [ -z "$REPO" ]; then
-  url=$(git -C "$WT" remote get-url origin 2>/dev/null || true)
-  REPO=$(printf '%s' "$url" | sed -nE 's#^(git@github\.com:|ssh://git@github\.com/|https://([^@/]+@)?github\.com/)([^/]+/[^/]+)$#\3#p' | sed 's/\.git$//')
-  [ -n "$REPO" ] || die "origin is not a GitHub remote ($url); pass --repo owner/name" 70
-fi
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+FORGE="$HERE/../../../bin/super-board-forge.py"
+[ -f "$FORGE" ] || FORGE="$HERE/../../../scripts/super-board-forge.py"
+forge() { ( cd "$WT" && python3 "$FORGE" "$@" ${REPO:+--repo "$REPO"} ); }
+# Say so before anything is committed.
+[ -n "$REPO" ] || forge repo get --fields nameWithOwner >/dev/null || die "cannot tell the repo from origin; pass --repo owner/name" 70
 
 DEST="docs/ui-refine/$SLUG"
 mkdir -p "$WT/$DEST"
@@ -71,9 +72,15 @@ if [ "$COMMIT" = 0 ] && git -C "$WT" log -1 --format=%s | grep -q ': before/afte
   AFTER_SHA=$(short HEAD~1)
 fi
 
+SHOT=()
+for f in "$WT/$DEST"/{before,after}-{desktop,mobile}-{light,dark}.png; do
+  [ -f "$f" ] && SHOT+=("$DEST/${f##*/}")
+done
+URLS=$(forge repo raw-url --sha "$SHA" "${SHOT[@]}") || die "no image URLs for commit $SHA" 70
+
 cell() {
-  local f="$DEST/$1"
-  if [ -f "$WT/$f" ]; then printf '<img src="https://github.com/%s/raw/%s/%s" width="%s">' "$REPO" "$SHA" "$f" "$2"; else printf 'not shot'; fi
+  local url
+  if url=$(grep -F "/$1" <<<"$URLS"); then printf '<img src="%s" width="%s">' "$url" "$2"; else printf 'not shot'; fi
 }
 echo "| | Before \`$BEFORE_SHA\` | After \`$AFTER_SHA\` ($FINAL) |"
 echo "|---|---|---|"

@@ -27,6 +27,7 @@ CALL = re.compile(r'''
 ADAPTERS = {
     'scripts/super-board-forge.py': 'the module; it loads the adapters',
     'scripts/super-board-forge-github.py': 'the GitHub adapter',
+    'scripts/super-board-forge-git.py': 'pushes and deletes branches for every adapter',
     'scripts/super-board-github-read.py': 'inside the GitHub adapter: tries and halt file',
     'scripts/super-board-card.sh': 'inside the GitHub adapter: project board calls',
 }
@@ -44,15 +45,12 @@ ALLOWED = {
 # (file, text in the line): a sentence that forbids a command must name it.
 NAMED = [
     ('skills/super-board/references/agents-md-block.md', 'NEVER `gh pr merge` direct'),
+    ('hooks/cleanup-wt.py', 'git push origin <sha>:refs/heads/<name>'),
 ]
 NOT_MOVED = {
-    'scripts/super-board-stop.sh': 'B4',
-    'hooks/cleanup-wt.py': 'B4',
-    'scripts/super-board-approval.py': 'B4',
-    'scripts/super-board-merge-gate.sh': 'B4',
-    'scripts/super-board-merge-policy.py': 'B4',
-    'scripts/super-board-pr-body.sh': 'B4',
-    'skills/super-collect/scripts/collect_prs.py': 'B4',
+    'scripts/super-board-approval.py': 'B4, second part',
+    'scripts/super-board-merge-gate.sh': 'B4, second part',
+    'scripts/super-board-merge-policy.py': 'B4, second part',
     'scripts/super-board-codex-wave.sh': 'B5',
     'scripts/super-board-lane.sh': 'B5',
     'workflows/super-board-wave.js': 'B5',

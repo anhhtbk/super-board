@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """super-collect source `prs`: merged PRs in the window with every comment, review and thread.
 
-One GraphQL search through `gh api graphql`, paginated on the search cursor:
-    is:pr is:merged merged:>=DATE repo:OWNER/REPO
+One paginated search, `change history` of super-board-forge.py.
 Each PR comes back with its conversation comments, reviews and review threads, the
 author kind (User / Bot) on each, and `superReview: true` on super-review reports
 (marker `<!-- super-review:report -->`). Read-only; the agent reads the JSON for
@@ -13,11 +12,14 @@ recurring problems, not this script.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
 import subprocess
 import sys
+from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import collect_common as cc  # noqa: E402
@@ -25,30 +27,11 @@ import collect_common as cc  # noqa: E402
 MARKER = "<!-- super-review:report -->"
 BODY_MAX = 4000
 
-QUERY = """
-query($q: String!, $cursor: String) {
-  search(query: $q, type: ISSUE, first: 25, after: $cursor) {
-    pageInfo { hasNextPage endCursor }
-    nodes { ... on PullRequest {
-      number title url mergedAt author { login __typename }
-      comments(first: 100) { nodes { author { login __typename } body createdAt } }
-      reviews(first: 50) { nodes { author { login __typename } state body submittedAt } }
-      reviewThreads(first: 50) { nodes { path isResolved
-        comments(first: 20) { nodes { author { login __typename } body } } } }
-    } }
-  }
-}
-"""
-
-
 def gh_graphql(query, variables, run=subprocess.run):
-    cmd = ["gh", "api", "graphql", "-f", f"query={query}"]
-    for k, v in variables.items():
-        if v is not None:
-            cmd += ["-F", f"{k}={v}"]
+    cmd = forge().load("super-board-forge-github.py").graphql_command(query, variables)
     r = run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
-        raise RuntimeError(f"gh api graphql failed: {r.stderr.strip()[:300]}")
+        raise RuntimeError(f"{' '.join(cmd[:3])} failed: {r.stderr.strip()[:300]}")
     return json.loads(r.stdout)
 
 
@@ -60,39 +43,41 @@ def repo_slug(cfg, override=None):
     return m.group(1) if m else None
 
 
-def who(a):
-    a = a or {}
-    return {"login": a.get("login"), "bot": a.get("__typename") == "Bot" or str(a.get("login", "")).endswith("[bot]")}
+def forge():
+    """Load super-board-forge.py: installed .claude/bin, else the pack's scripts/."""
+    here = Path(__file__).resolve().parent
+    named = os.environ.get("SUPER_BOARD_BIN")
+    for folder in ([Path(named)] if named else []) + [Path(".claude/bin"), here.parents[2] / "bin", here.parents[2] / "scripts"]:
+        path = folder / "super-board-forge.py"
+        if path.is_file():
+            spec = importlib.util.spec_from_file_location("sb_forge", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+    raise RuntimeError("cannot find super-board-forge.py; set SUPER_BOARD_BIN or run install.sh")
 
 
-def note(n, extra=None):
-    body = n.get("body") or ""
-    out = {"author": who(n.get("author")), "body": body[:BODY_MAX], "superReview": MARKER in body}
-    out.update(extra or {})
-    return out
-
-
-def shape(pr):
+def shape(change):
+    """A change of `change history` as the source prints it: long bodies cut, our own reports marked."""
+    def note(n):
+        return {**n, "body": n["body"][:BODY_MAX], "superReview": MARKER in n["body"]}
     return {
-        "number": pr["number"], "title": pr["title"], "url": pr["url"], "mergedAt": pr["mergedAt"],
-        "author": who(pr.get("author")),
-        "comments": [note(c) for c in pr["comments"]["nodes"] if c.get("body")],
-        "reviews": [note(r, {"state": r.get("state")}) for r in pr["reviews"]["nodes"] if r.get("body")],
-        "threads": [{"path": t.get("path"), "resolved": t.get("isResolved"),
-                     "comments": [note(c) for c in t["comments"]["nodes"]]} for t in pr["reviewThreads"]["nodes"]],
+        **{k: change[k] for k in ("number", "title", "url", "mergedAt", "author")},
+        "comments": [note(c) for c in change["comments"]],
+        "reviews": [note(r) for r in change["reviews"]],
+        "threads": [{**t, "comments": [note(c) for c in t["comments"]]} for t in change["threads"]],
     }
 
 
-def list_prs(repo, since, max_prs=200, run=subprocess.run):
-    q = f"repo:{repo} is:pr is:merged merged:>={since.date().isoformat()}"
-    prs, cursor = [], None
-    while len(prs) < max_prs:
-        data = gh_graphql(QUERY, {"q": q, "cursor": cursor}, run)["data"]["search"]
-        prs += [shape(n) for n in data["nodes"] if n]
-        if not data["pageInfo"]["hasNextPage"]:
-            break
-        cursor = data["pageInfo"]["endCursor"]
-    return prs[:max_prs], len(prs) >= max_prs
+def list_prs(repo, since, max_prs=200, run=subprocess.run, config=None):
+    module = forge()
+    try:
+        hub = module.connect(config, repo, best_effort=True)
+        hub.graphql = lambda query, variables: gh_graphql(query, variables, run)
+        found = hub.change_history(SimpleNamespace(since=since.date().isoformat(), max=max_prs))
+    except module.ForgeError as e:
+        raise RuntimeError(str(e)) from None
+    return [shape(change) for change in found["changes"]], found["truncated"]
 
 
 def main(argv=None):
@@ -112,7 +97,7 @@ def main(argv=None):
     since = cc.since(a.since, cc.window_days(cfg))
     max_prs = a.max or int(cc.collect_block(cfg, "prs").get("max_prs", 200))
     try:
-        prs, truncated = list_prs(repo, since, max_prs)
+        prs, truncated = list_prs(repo, since, max_prs, config=a.config)
     except RuntimeError as e:
         print(json.dumps({"source": "prs", "status": "unavailable", "error": str(e)}))
         return 2

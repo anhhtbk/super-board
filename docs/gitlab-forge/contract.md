@@ -30,8 +30,8 @@ The interface every super-board script, skill and hook uses to reach a forge (Gi
 | `issue release N` | Remove this bot's own claim, nobody else's |
 | `issue close N` | Close an issue; `--dropped` marks it as intentionally not done |
 | `change get N` | One change |
-| `change list` | Changes by state; `--search <words>` for merged ones |
-| `change diff N` | The full diff, checked for completeness |
+| `change list` | Changes by state; `--search <words>` for merged ones; `--head-prefix <p>` for the numbers of the open ones on branches that start with `p` |
+| `change diff N` | The full diff, checked for completeness. `--meta <file>` passes the output of `change get` with the file list and counts, so they are not read again |
 | `change create` | Open a change |
 | `change ready N` | Take a change out of draft |
 | `change body N` | Read or write the body; `super-board-pr-body.sh` calls it to rewrite one block |
@@ -39,7 +39,7 @@ The interface every super-board script, skill and hook uses to reach a forge (Gi
 | `change note N` | Create or edit a note on a file or a line (author notes) |
 | `change threads N` | Review threads and whether they are resolved |
 | `change resolve N <thread>` | Resolve one thread |
-| `change approval N` | The evidence the approval check needs |
+| `change approval N` | `{"headRefOid", "state", "issues"}` read in one piece: the start of the evidence the approval check needs. The rest is `issue comments` and `user permission` |
 | `change mergeable N` | Whether the forge would accept a merge, and why not. Sends no extra `gh` command on GitHub |
 | `change merge N` | Squash-merge, pinned to a SHA. Called only by the merge gate |
 | `change history --since <date> --max <n>` | Merged changes with their discussion, for `super-collect` |

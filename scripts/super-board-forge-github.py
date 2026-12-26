@@ -92,6 +92,42 @@ def paginate_items(
     return all_nodes, True
 
 
+THREADS_QUERY = """
+query($owner:String!,$repo:String!,$pr:Int!,$endCursor:String){
+  repository(owner:$owner,name:$repo){ pullRequest(number:$pr){
+    reviewThreads(first:100,after:$endCursor){ pageInfo{ hasNextPage endCursor }
+      nodes{ id path line isResolved comments(first:100){ nodes{ author{ login __typename } body } } } } } }
+}"""
+
+HISTORY_QUERY = """
+query($q: String!, $cursor: String) {
+  search(query: $q, type: ISSUE, first: 25, after: $cursor) {
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest {
+      number title url mergedAt author { login __typename }
+      comments(first: 100) { nodes { author { login __typename } body createdAt } }
+      reviews(first: 50) { nodes { author { login __typename } state body submittedAt } }
+      reviewThreads(first: 50) { nodes { path isResolved
+        comments(first: 20) { nodes { author { login __typename } body } } } }
+    } }
+  }
+}
+"""
+
+def graphql_command(query, variables):
+    command = ['gh', 'api', 'graphql', '-f', f'query={query}']
+    return command + [part for name, value in variables.items() if value is not None for part in ('-F', f'{name}={value}')]
+
+
+def person(author):
+    author = author or {}
+    return {'login': author.get('login'), 'bot': author.get('__typename') == 'Bot' or str(author.get('login', '')).endswith('[bot]')}
+
+
+def note(node, **extra):
+    return {'author': person(node.get('author')), 'body': node.get('body') or '', **extra}
+
+
 NOT_FOUND = re.compile(r'Could not resolve to an? (?:Issue|PullRequest|issue or pull request)', re.I)
 
 
@@ -99,6 +135,7 @@ class Adapter:
     def __init__(self, board, forge):
         self.board, self.forge = board, forge
         self.reader = forge.load('super-board-github-read.py')
+        self.git = forge.load('super-board-forge-git.py').Git(self)
         # The commands are fixed, so a malformed payload is GitHub's fault and halts (#32).
         os.environ['SB_GITHUB_READ_STRICT'] = '1'
         # A missing issue or change is an answer (exit 3), not an outage.
@@ -119,20 +156,21 @@ class Adapter:
     def halted(self, error):
         self.fail(self.forge.HALTED, f'HALT: {error}. Saved at {self.reader.halt_path()}')
 
-    def read(self, args, kind='json'):
+    def read(self, args, kind='json', meta=None):
         """One required read: (text, parsed value)."""
         if self.board.best_effort:
-            return self.read_once(args, kind)
+            return self.read_once(args, kind, meta)
         try:
-            return self.reader.read(args, kind)
+            return self.reader.read(args, kind, meta)
         except self.reader.ReadHalted as error:
             self.halted(error)
         except ValueError as error:
             self.fail(self.forge.USAGE, str(error))
 
-    def read_once(self, args, kind):
+    def read_once(self, args, kind, meta=None):
         try:
-            result = subprocess.run(['gh', *args], capture_output=True, timeout=30)
+            # The cleanup hook's users can name another gh.
+            result = subprocess.run([os.environ.get('CLEANUP_WT_GH') or 'gh', *args], capture_output=True, timeout=30)
         except (OSError, subprocess.SubprocessError) as error:
             self.fail(self.forge.REFUSED, f'gh could not run: {error}')
         text = result.stdout.decode('utf-8', 'replace')
@@ -141,14 +179,14 @@ class Adapter:
             self.not_found(message)
             self.fail(self.forge.REFUSED, message or f'gh exited {result.returncode}')
         try:
-            return text, self.reader.validate(text, kind)
+            return text, self.reader.validate(text, kind, meta)
         except (ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
             self.fail(self.forge.REFUSED, f'gh returned incomplete data: {error}')
 
-    def send(self, args):
+    def send(self, args, data=None):
         """One write, sent once: (its output, None) or (None, what went wrong)."""
         try:
-            result = subprocess.run(['gh', *args], stdin=subprocess.DEVNULL, capture_output=True)
+            result = subprocess.run(['gh', *args], input=(data or '').encode(), capture_output=True)
         except OSError as error:
             self.fail(self.forge.REFUSED, f'gh could not run: {error}')
         text = result.stdout.decode('utf-8', 'replace').strip()
@@ -162,10 +200,10 @@ class Adapter:
         if not self.board.best_effort:
             self.run_check(None)
 
-    def write(self, args, unknown):
+    def write(self, args, unknown, data=None):
         """A write whose failure leaves GitHub in an unknown state: never sent twice, it halts the run."""
         self.check()
-        text, problem = self.send(args)
+        text, problem = self.send(args, data)
         if problem is None:
             return text
         if self.board.best_effort:
@@ -188,6 +226,9 @@ class Adapter:
         if args.fields == ['nameWithOwner']:
             return {'nameWithOwner': self.read([*command, '--jq', '.nameWithOwner'], 'scalar')[0].strip()}
         return self.read(command, 'object')[1]
+
+    def repo_raw_url(self, args):
+        return self.git.raw_urls(f'https://github.com/{self.board.repo()}/raw', args.sha, args.paths)
 
     # ── board and cards ─────────────────────────────────────────────────
     def project(self):
@@ -384,14 +425,116 @@ class Adapter:
 
     # ── changes ─────────────────────────────────────────────────────────
     def change_list(self, args):
-        fields = [field for field in args.fields if field != 'ref']
-        if 'number' not in fields:
-            fields.insert(0, 'number')
+        if args.head_prefix is not None:
+            return self.changes_on(args)
+        fields = self.change_fields(args)
         strict = {'merged': ('prs-merged', {'title', 'body', 'url'}), 'open': ('prs-open', {'title', 'body', 'url', 'headRefName', 'files'})}
         kind, needs = strict.get(args.state, ('array', set()))
-        changes = self.read(['pr', 'list', '--repo', self.board.repo(), '--state', args.state, '--limit', str(args.limit),
+        changes = self.read(['pr', 'list', *self.repo_flag(), '--state', args.state, '--limit', str(args.limit),
                              '--json', ','.join(fields)], kind if needs <= set(fields) else 'array')[1]
-        return [{**change, 'ref': f'#{change["number"]}'} for change in changes]
+        return [self.with_ref(change) for change in changes]
+
+    @staticmethod
+    def change_fields(args):
+        """What to ask gh for: `ref` is made from the number."""
+        fields = [field for field in args.fields if field != 'ref']
+        return ['number', *fields] if 'ref' in args.fields and 'number' not in fields else fields
+
+    @staticmethod
+    def with_ref(change):
+        return {**change, 'ref': f'#{change["number"]}'} if 'number' in change else change
+
+    def changes_on(self, args):
+        """The open PRs whose branch starts with a prefix; one cheap read, numbers only."""
+        if args.state != 'open' or set(args.fields) - {'number', 'ref'}:
+            self.fail(self.forge.USAGE, 'change list --head-prefix reads open changes only, with the fields number,ref')
+        if not re.fullmatch(r'[\w./-]+', args.head_prefix):
+            self.fail(self.forge.USAGE, f'{args.head_prefix!r} cannot start a branch name')
+        text = self.read(['pr', 'list', *self.repo_flag(), '--state', 'open', '--json', 'number,headRefName',
+                          '--jq', f'.[] | select(.headRefName | startswith("{args.head_prefix}")) | .number'], 'issue-numbers')[0]
+        return [self.with_ref({'number': int(number)}) for number in text.split()]
+
+    def change_get(self, args):
+        view = ['pr', 'view', str(args.number), *self.repo_flag(), '--json']
+        fields = self.change_fields(args)
+        # The gate's own lookup prints a bare string.
+        if fields == ['headRefName', 'headRefOid']:
+            text = self.read([*view, 'headRefName,headRefOid', '-q', '.headRefName + " " + .headRefOid'], 'head')[0]
+            return dict(zip(fields, text.split()))
+        kinds = {'merge-state': {'state', 'mergeCommit', 'headRefOid'},
+                 'metadata': {'labels', 'files', 'additions', 'deletions', 'changedFiles', 'body'}}
+        kind = next((kind for kind, needs in kinds.items() if needs <= set(fields)), 'object')
+        return self.with_ref(self.read([*view, ','.join(fields)], kind)[1])
+
+    def change_diff(self, args):
+        if args.meta:
+            try:
+                meta = json.loads(Path(args.meta).read_text(encoding='utf-8'))
+            except (OSError, ValueError) as error:
+                self.fail(self.forge.USAGE, f'cannot read --meta: {error}')
+        else:
+            meta = self.read(['pr', 'view', str(args.number), *self.repo_flag(), '--json', 'files,labels,body,additions,deletions,changedFiles'], 'metadata')[1]
+        return self.read(['pr', 'diff', str(args.number), *self.repo_flag()], 'diff', meta)[0]
+
+    def change_body(self, args):
+        # REST, not gh pr view/edit: lanes do this about three times a card, and the REST
+        # quota is separate from the GraphQL one the board lives on. gh fills {owner}/{repo}
+        # from GH_REPO, else from the checkout.
+        if self.board.repo_override:
+            os.environ['GH_REPO'] = self.board.repo_override
+        path = f'repos/{{owner}}/{{repo}}/pulls/{args.number}'
+        if args.body_file is None:
+            return self.read(['api', path, '--jq', '{headRefOid: .head.sha, body: (.body // "")}'], 'body')[1]
+        try:
+            body = Path(args.body_file).read_text(encoding='utf-8')
+        except (OSError, ValueError) as error:
+            self.fail(self.forge.USAGE, f'cannot read --body-file: {error}')
+        self.write(['api', '-X', 'PATCH', path, '--input', '-'], f'PR body update outcome unknown for #{args.number}; read the body before retrying',
+                   json.dumps({'body': body}, indent=2, ensure_ascii=False) + '\n')
+
+    def change_comment(self, args):
+        body = ['--body', args.body] if args.body is not None else ['--body-file', args.body_file]
+        self.write(['pr', 'comment', str(args.number), *self.repo_flag('-R'), *body],
+                   f'Comment outcome unknown for PR #{args.number}; inspect before retrying')
+
+    def pull_request_pages(self, query, number, kind):
+        owner, name = self.board.repo().split('/')
+        pages = self.read(['api', 'graphql', '--paginate', '--slurp', '-f', f'query={query}',
+                           '-F', f'owner={owner}', '-F', f'repo={name}', '-F', f'pr={number}'], kind)[1]
+        return [page['data']['repository'] for page in pages]
+
+    def change_threads(self, args):
+        pages = self.pull_request_pages(THREADS_QUERY, args.number, 'array')
+        return [{'id': thread['id'], 'path': thread['path'], 'line': thread['line'], 'resolved': thread['isResolved'],
+                 'comments': [note(comment) for comment in thread['comments']['nodes']]}
+                for page in pages for thread in page['pullRequest']['reviewThreads']['nodes']]
+
+    def graphql(self, query, variables):
+        return self.read(graphql_command(query, variables)[1:])[1]
+
+    def change_history(self, args):
+        words = f'repo:{self.board.repo()} is:pr is:merged merged:>={args.since}'
+        changes, cursor = [], None
+        while len(changes) < args.max:
+            found = self.graphql(HISTORY_QUERY, {'q': words, 'cursor': cursor})['data']['search']
+            for pr in filter(None, found['nodes']):
+                changes.append({
+                    **{name: pr[name] for name in ('number', 'title', 'url', 'mergedAt')}, 'author': person(pr.get('author')),
+                    'comments': [note(comment) for comment in pr['comments']['nodes'] if comment.get('body')],
+                    'reviews': [note(review, state=review.get('state')) for review in pr['reviews']['nodes'] if review.get('body')],
+                    'threads': [{'path': thread.get('path'), 'resolved': thread.get('isResolved'),
+                                 'comments': [note(comment) for comment in thread['comments']['nodes']]} for thread in pr['reviewThreads']['nodes']],
+                    'partial': None})
+            if not found['pageInfo']['hasNextPage']:
+                break
+            cursor = found['pageInfo']['endCursor']
+        return {'truncated': len(changes) >= args.max, 'changes': changes[:args.max]}
+
+    def change_push(self, args):
+        return self.git.push(args.worktree)
+
+    def change_prune(self, args):
+        return self.git.prune(args.branches)
 
     # ── run ─────────────────────────────────────────────────────────────
     def run_check(self, args):

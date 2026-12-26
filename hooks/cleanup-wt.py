@@ -24,7 +24,7 @@ CLEANUP_WT_BASES="a,b" overrides detection like repeated --base.
 
 A branch is merged when its tip is an ancestor of a base, every patch is already in a
 base (git cherry), one commit equal to the whole branch is in a base (squash probe), or
-gh reports a merged PR at that tip. Bases, master/main and the branch checked out in the
+the forge reports a merged PR at that tip. Bases, master/main and the branch checked out in the
 main checkout are never touched, nor is the worktree this runs in.
 
 Every run writes <git-common-dir>/cleanup-wt/<timestamp>.tsv before acting:
@@ -165,26 +165,52 @@ def merged_state(cwd, tip, bases, merged_pr_oids=()):
             return "squash-merged into " + b["name"]
     for oid in merged_pr_oids:
         if oid == tip or git(cwd, "merge-base", "--is-ancestor", tip, oid)[0] == 0:
-            return "PR merged on GitHub"
+            return "PR merged"
     return None
 
 
-def pull_requests(cwd):
-    """{open: {branch: number}, merged: {branch: [oid]}}, or None when gh is unavailable."""
-    exe = os.environ.get("CLEANUP_WT_GH", "gh")
-    env = dict(os.environ, GH_PROMPT_DISABLED="1", GH_NO_UPDATE_NOTIFIER="1", GH_PAGER="cat")
+def forge(cwd, *args, timeout=20):
+    """One super-board-forge.py call: (exit code, stdout, stderr). The module sits beside
+    the installed hook in ../bin, or in ../scripts in super-board's own repo."""
+    here = [os.path.dirname(f(__file__)) for f in (os.path.abspath, os.path.realpath)]
+    found = [p for p in (os.path.join(d, "..", b, "super-board-forge.py") for d in here for b in ("bin", "scripts"))
+             if os.path.isfile(p)]
+    if not found:
+        return 1, "", "super-board-forge.py is not installed"
+    env = dict(GIT_ENV, GH_PROMPT_DISABLED="1", GH_NO_UPDATE_NOTIFIER="1", GH_PAGER="cat")
+    try:
+        r = subprocess.run([sys.executable, found[0]] + list(args) + ["--best-effort"], cwd=cwd, capture_output=True,
+                           text=True, env=env, timeout=timeout)
+        return r.returncode, r.stdout, r.stderr.strip()
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, "", str(e)
 
-    def gh(*args):
+
+def config_bases(root):
+    """The base branch of every board configured in this repo: never deleted."""
+    names, folder = set(), os.path.join(root, ".claude", "super-board", "configs")
+    for name in os.listdir(folder) if os.path.isdir(folder) else []:
         try:
-            r = subprocess.run([exe] + list(args), cwd=cwd, capture_output=True, text=True, env=env, timeout=15)
-            return json.loads(r.stdout or "[]") if r.returncode == 0 else None
-        except (OSError, ValueError, subprocess.TimeoutExpired):
+            with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                names.add(json.load(fh).get("base_branch"))
+        except (OSError, ValueError, AttributeError):
+            pass
+    return names - {None}
+
+
+def pull_requests(cwd):
+    """{open: {branch: number}, merged: {branch: [oid]}}, or None when the forge cannot be asked."""
+    def changes(state, limit, *fields):
+        code, out, _ = forge(cwd, "change", "list", "--state", state, "--limit", limit, "--fields", ",".join(fields))
+        try:
+            return json.loads(out) if code == 0 else None
+        except ValueError:
             return None
 
-    opened = gh("pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName,baseRefName")
+    opened = changes("open", "200", "number", "headRefName", "baseRefName")
     if not isinstance(opened, list):
         return None
-    merged = gh("pr", "list", "--state", "merged", "--limit", "300", "--json", "headRefName,headRefOid") or []
+    merged = changes("merged", "300", "headRefName", "headRefOid") or []
     open_by = {}
     for pr in opened:  # in use while any open PR names it, as head or as base
         open_by.setdefault(pr.get("headRefName"), pr.get("number"))
@@ -273,7 +299,7 @@ def classify_remote(f, protected):
         return keep("protected branch " + f["branch"])
     if f.get("open_pr") is not None:
         return keep("open PR #%s" % f["open_pr"])
-    if not f.get("gh"):
+    if not f.get("known"):
         return keep("gh unavailable -- cannot rule out an open PR")
     if f.get("merged"):
         return {"bucket": REMOVE, "reason": "merged: " + f["merged"], "delete_branch": True}
@@ -291,7 +317,7 @@ def plan(ctx, args):
         raise RuntimeError("no base branch found -- pass --base <name> or fetch origin first")
     wts = [w for w in list_worktrees(ctx["cwd"]) if not w["bare"]]
     main = wts[0] if wts else None
-    protected = set(ALWAYS_PROTECTED) | set(names)
+    protected = set(ALWAYS_PROTECTED) | set(names) | config_bases(ctx["root"])
     if main and main["branch"]:
         protected.add(main["branch"])
     prs = pull_requests(ctx["cwd"])
@@ -326,7 +352,7 @@ def plan(ctx, args):
             branch = r["name"][len("origin/"):]
             open_pr = (prs or {}).get("open", {}).get(branch)
             skip = branch in protected or open_pr is not None or prs is None
-            f = {"branch": branch, "open_pr": open_pr, "gh": prs is not None, "today": is_today(r["ts"]),
+            f = {"branch": branch, "open_pr": open_pr, "known": prs is not None, "today": is_today(r["ts"]),
                  "merged": merged_for(branch, r["sha"], skip)}
             v = classify_remote(f, protected)
             rows.append(dict(v, kind="remote", name=r["name"], branch=branch, sha=r["sha"], path="",
@@ -392,7 +418,7 @@ def apply(ctx, rows, prunable, args, log):
     remote = [r["branch"] for r in rows if r["bucket"] == REMOVE and r["kind"] == "remote"]
     for i in range(0, len(remote), 20):
         chunk = remote[i:i + 20]
-        code, _, err = git(ctx["cwd"], "push", "origin", "--delete", *chunk, timeout=120)
+        code, _, err = forge(ctx["cwd"], "change", "prune", *chunk, timeout=120)
         done.append("deleted remote " + ", ".join(chunk) if code == 0 else "remote delete failed: " + (err.splitlines() or [""])[-1])
     if prunable or done:
         git(ctx["cwd"], "worktree", "prune")

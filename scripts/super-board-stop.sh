@@ -82,11 +82,10 @@ read_lock() {
   return 0
 }
 
-# Look up the PR number for an issue's branch (if any). One gh call.
+# Look up the PR number for an issue's branch (if any). One call.
 pr_for_issue() {
   local issue="$1"
-  gh pr list --state open --json number,headRefName \
-    --jq ".[] | select(.headRefName | startswith(\"issue-${issue}-\")) | .number" 2>/dev/null | head -1
+  forge change list --head-prefix "issue-${issue}-" --fields number 2>/dev/null | jq -r '.[0].number // empty'
 }
 
 # Latest commit on the issue's branch (local or remote). Best-effort.
@@ -114,7 +113,7 @@ Next: preserve edits before \`super-board run ${CONFIG_SLUG}\`; dirty or legacy 
     || log "  ⚠ failed to comment on issue #${issue} (continuing)"
 
   if [ -n "$pr" ]; then
-    gh pr comment "$pr" --body "$body" >/dev/null 2>&1 \
+    forge change comment "$pr" --body "$body" >/dev/null 2>&1 \
       && log "  💬 PR comment posted on #${pr}" \
       || log "  ⚠ failed to comment on PR #${pr} (continuing)"
   fi

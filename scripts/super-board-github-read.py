@@ -147,6 +147,9 @@ def validate(text, kind, meta=None):
     if kind == 'issue-number':
         require(not text.strip() or re.fullmatch(r'[1-9][0-9]*', text.strip()), 'invalid issue lookup result')
         return text
+    if kind == 'issue-numbers':
+        require(re.fullmatch(r'(?:[1-9][0-9]*\n?)*', text) is not None, 'invalid number list')
+        return text
     if kind == 'head':
         require(re.fullmatch(r'\S+ [0-9a-f]{40}\s*', text) is not None, 'missing PR branch or full head')
         return text

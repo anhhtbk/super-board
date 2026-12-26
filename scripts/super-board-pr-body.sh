@@ -23,7 +23,8 @@
 # Same content twice is a no-op ("unchanged"), so a retried lane exit is safe.
 #
 # Exits: 0 ok (stdout: updated | unchanged | the body on --dry-run)
-#        6 PR head moved · 64 usage · 66 unreadable file · 70 gh failure
+#        3 no such PR · 6 PR head moved · 64 usage · 66 unreadable file or config
+#        69 the forge refused · 70 could not read the head or splice · 79 the run is halted
 set -uo pipefail
 
 BLOCKS="redcheck status problem solution ac history visual risk"
@@ -74,12 +75,9 @@ SRC="${BODY_FILE:-$APPEND_FILE}"
 [ -r "$SRC" ] || die "cannot read $SRC" 66
 [ "$DRY" -eq 1 ] || [ -n "$HEAD" ] || die "--expect-head <sha> is required (the PR head your edit is based on)" 64
 
-GITHUB_READ="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/super-board-github-read.py"
-# REST, not `gh pr view`/`gh pr edit`: this script runs ~3 times per lane per
-# card, and the REST core bucket is separate from the GraphQL one the board
-# lives on. GH_REPO fills {owner}/{repo}; unset, gh uses the current checkout.
-export GH_REPO="${REPO:-${GH_REPO:-}}"; [ -n "$GH_REPO" ] || unset GH_REPO
-META=$(python3 "$GITHUB_READ" --kind body -- api "repos/{owner}/{repo}/pulls/$PR" --jq '{headRefOid: .head.sha, body: (.body // "")}' ) || exit $?
+REPO="${REPO:-${GH_REPO:-}}"
+forge() { python3 "$(dirname "${BASH_SOURCE[0]}")/super-board-forge.py" "$@" ${CONFIG:+--config "$CONFIG"} ${REPO:+--repo "$REPO"}; }
+META=$(forge change body "$PR") || exit $?
 NOW=$(printf '%s' "$META" | jq -r '.headRefOid // empty')
 if [ -n "$HEAD" ]; then
   # Short or full sha both work: the PR head must start with what you passed.
@@ -157,8 +155,7 @@ sys.stdout.write(out)
 PY
 
 if [ "$DRY" -eq 1 ]; then cat "$NEW_TMP"; exit 0; fi
-# $(…) drops trailing newlines, which GitHub does not keep either.
+# $(…) drops trailing newlines, which the forge does not keep either.
 if [ "$(cat "$OLD_TMP")" = "$(cat "$NEW_TMP")" ]; then echo unchanged; exit 0; fi
-python3 "$GITHUB_READ" --check || exit $?
-jq -n --rawfile b "$NEW_TMP" '{body: $b}' | gh api -X PATCH "repos/{owner}/{repo}/pulls/$PR" --input - >/dev/null 2>&1 || { python3 "$GITHUB_READ" --halt "PR body update outcome unknown for #$PR; read the body before retrying"; exit 79; }
+forge change body "$PR" --body-file "$NEW_TMP" >/dev/null || exit $?
 echo updated

@@ -6,6 +6,7 @@ An adapter joins by adding a World: how its fake CLI is told to answer. What onl
 forge does is tested elsewhere (tests/test_forge.py for GitHub)."""
 import json
 from pathlib import Path
+import shutil
 import sys
 import unittest
 
@@ -13,7 +14,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / 'fixtures'))
 from forge_case import ForgeCase  # noqa: E402
 
 
+SHA = 'a' * 40
+DIFF = 'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -0,0 +1 @@\n+a\n'
+
+
 class GitHubWorld:
+    raw = 'https://github.com/acme/app/raw'
     config = {'repo': {'path': '.', 'remote': 'https://github.com/acme/app'}, 'project': {'owner': 'acme', 'number': 7}}
     ref = '#12'
     card_id, column_ids = 'item5', {'field': 'F', 'options': {'Backlog': 'o1', 'Ready': 'o2'}}
@@ -46,6 +52,30 @@ class GitHubWorld:
             {'match': ['issue view 5'], 'out': {'number': 5, 'title': 'Export', 'body': 'five'}},
             {'match': ['issue view 99'], 'rc': 1, 'err': 'GraphQL: Could not resolve to an issue or pull request with the number of 99.'},
             {'match': ['pr list'], 'out': [{'number': 12, 'title': 'Add export'}]})
+
+    def change(self):
+        """Change 12 closes issue 5, touches a.txt, and has one open thread."""
+        def one_page(field, value):
+            return [{'data': {'repository': {'defaultBranchRef': {'name': 'main'}, 'pullRequest': {
+                'headRefOid': SHA, 'state': 'OPEN', 'baseRefName': 'main', 'body': 'Closes #5',
+                field: {'pageInfo': {'hasNextPage': False, 'endCursor': None}, 'nodes': [value]}}}}}]
+        ann = {'login': 'ann', '__typename': 'User'}
+        note = {'author': ann, 'body': 'why?', 'createdAt': '2026-10-01T00:00:00Z'}
+        self.case.rules(
+            {'match': ['pr view 12', '-q'], 'out': f'issue-5-x {SHA}\n'},
+            {'match': ['pr view 12', 'changedFiles'], 'out': {'labels': [], 'files': [{'path': 'a.txt'}], 'additions': 1, 'deletions': 0,
+                                                             'changedFiles': 1, 'body': 'Closes #5'}},
+            {'match': ['pr view 12', 'number,title'], 'out': {'number': 12, 'title': 'Add export'}},
+            {'match': ['pr view 99'], 'rc': 1, 'err': 'GraphQL: Could not resolve to a PullRequest with the number of 99.'},
+            {'match': ['pr diff 12'], 'out': DIFF},
+            {'match': ['pulls/12', '--jq'], 'out': {'headRefOid': SHA, 'body': 'Closes #5'}},
+            {'match': ['PATCH', 'pulls/12']}, {'match': ['pr comment 12']},
+            {'match': ['reviewThreads(first:100'], 'out': one_page('reviewThreads', {
+                'id': 'T1', 'path': 'a.txt', 'line': 1, 'isResolved': False, 'comments': {'nodes': [note]}})},
+            {'match': ['search(query'], 'out': {'data': {'search': {'pageInfo': {'hasNextPage': False, 'endCursor': None}, 'nodes': [
+                {'number': 12, 'title': 'Add export', 'url': 'u', 'mergedAt': '2026-10-02T00:00:00Z', 'author': ann,
+                 'comments': {'nodes': [note]}, 'reviews': {'nodes': []},
+                 'reviewThreads': {'nodes': [{'path': 'a.txt', 'isResolved': True, 'comments': {'nodes': [note]}}]}}]}}}})
 
     def writes(self, *first):
         """Every write works; `first` answers before the rest."""
@@ -108,6 +138,98 @@ class Contract:
     def test_changes_carry_the_way_a_person_writes_them(self):
         self.world.board()
         self.assertEqual(self.data('change', 'list', '--fields', 'ref,title'), [{'ref': self.world.ref, 'title': 'Add export'}])
+
+    def test_one_change(self):
+        self.world.change()
+        self.assertEqual(self.data('change', 'get', '12', '--fields', 'headRefName,headRefOid'), {'headRefName': 'issue-5-x', 'headRefOid': SHA})
+        self.assertEqual(self.data('change', 'get', '12', '--fields', 'ref,title'), {'ref': self.world.ref, 'title': 'Add export'})
+        self.assertEqual(self.forge('change', 'diff', '12').stdout, DIFF)
+        self.assertEqual(self.data('change', 'body', '12'), {'headRefOid': SHA, 'body': 'Closes #5'})
+        (self.root / 'b.md').write_text('new body')
+        self.assertExit(0, self.forge('change', 'body', '12', '--body-file', 'b.md'))
+        self.assertExit(0, self.forge('change', 'comment', '12', '--body', 'hi'))
+        self.assertExit(3, self.forge('change', 'get', '99', '--fields', 'number,title'))
+        self.assertFalse(self.halt.exists())
+
+    def test_what_people_said_about_a_change(self):
+        self.world.change()
+        note = {'author': {'login': 'ann', 'bot': False}, 'body': 'why?'}
+        self.assertEqual(self.data('change', 'threads', '12'), [{'id': 'T1', 'path': 'a.txt', 'line': 1, 'resolved': False, 'comments': [note]}])
+        history = self.data('change', 'history', '--since', '2026-09-01')
+        self.assertFalse(history['truncated'])
+        change = history['changes'][0]
+        self.assertEqual((change['number'], change['author'], change['comments'], change['reviews']), (12, note['author'], [note], []))
+        self.assertEqual(change['threads'], [{'path': 'a.txt', 'resolved': True, 'comments': [note]}])
+
+    def origin(self):
+        """A local origin with main, and a git that can lose or refuse a push."""
+        real, self.pushes = shutil.which('git'), self.temp / 'pushes'
+        self.git = lambda *args: self.run_cmd(real, '-c', 'user.name=t', '-c', 'user.email=t@t', *args, check=True).stdout.strip()
+        self.git('init', '-q', '--bare', '-b', 'main', self.temp / 'origin.git')
+        self.git('remote', 'set-url', 'origin', self.temp / 'origin.git')
+        self.git('commit', '-q', '--allow-empty', '-m', 'one')
+        self.git('push', '-q', 'origin', 'main', 'main:release', 'main:old')
+        self.git('switch', '-q', '-c', 'issue-5-x')
+        shim = self.bin / 'git'
+        shim.write_text(f'''#!/bin/sh
+[ "$1" = push ] || exec {real} "$@"
+echo "$*" >> {self.pushes}
+[ -z "$PUSH_ARRIVES" ] || {real} "$@" >/dev/null 2>&1
+[ -z "$PUSH_SAYS" ] || {{ echo "$PUSH_SAYS" >&2; exit 1; }}
+exec {real} "$@"
+''')
+        shim.chmod(0o755)
+
+    def pushed(self, says='', arrives='', *command):
+        """(exit code, pushes sent) of one push or prune."""
+        self.pushes.unlink(missing_ok=True)
+        self.halt.unlink(missing_ok=True)
+        result = self.forge(*(command or ('change', 'push')), env={**self.env, 'PUSH_SAYS': says, 'PUSH_ARRIVES': arrives})
+        self.output = result.stdout + result.stderr
+        return result.returncode, len(self.pushes.read_text().splitlines()) if self.pushes.exists() else 0
+
+    def test_push_and_prune(self):
+        self.origin()
+        self.assertEqual(self.data('change', 'push'), {'branch': 'issue-5-x', 'sha': self.git('rev-parse', 'HEAD')})
+        self.assertEqual(self.data('change', 'prune', 'old', 'issue-5-x'), {'deleted': ['old', 'issue-5-x']})
+        self.assertEqual(self.git('ls-remote', '--heads', 'origin').count('refs/heads/'), 2)
+
+    def test_protected_branches_and_a_detached_head_are_refused_before_sending(self):
+        self.origin()
+        self.config('other', **self.world.config, base_branch='release')
+        for name in ('main', 'master', 'release', 'heads/main', 'refs/heads/main', '+main', ':main', '--all'):
+            self.assertEqual(self.pushed('', '', 'change', 'prune', '--', 'old', name), (64, 0), name)
+        for switch in (('switch', '-q', 'main'), ('switch', '-q', '-c', 'release'), ('switch', '-q', '--detach')):
+            self.git(*switch)
+            self.assertEqual(self.pushed(), (64, 0), switch)
+
+    def test_a_lost_push_is_compared_before_it_is_sent_again(self):
+        self.origin()
+        lost = 'fatal: the remote end hung up unexpectedly\nerror: failed to push some refs'
+        self.assertEqual(self.pushed(lost), (79, 2))
+        self.assertEqual(self.pushed(lost, '', 'change', 'push', '--best-effort'), (69, 1))
+        self.assertFalse(self.halt.exists())
+        self.assertEqual(self.pushed(lost, '1'), (0, 1))
+        self.assertEqual(self.pushed(lost, '', 'change', 'prune', 'old'), (79, 1))
+        self.assertEqual(self.pushed(lost, '1', 'change', 'prune', 'old'), (0, 1))
+
+    def test_a_refused_push_does_not_halt(self):
+        self.origin()
+        for says, code in ((' ! [rejected] x -> x (non-fast-forward)', 69), (' ! [remote rejected] x -> x (protected branch hook declined)', 69),
+                           ("fatal: Authentication failed for 'https://x'", 66), ('git@x: Permission denied (publickey).', 66)):
+            self.assertEqual(self.pushed(says), (code, 1), says)
+            self.assertFalse(self.halt.exists())
+
+    def test_raw_urls_are_pinned_to_a_commit_that_has_the_file(self):
+        self.origin()
+        (self.root / 'a b.png').write_text('x')
+        self.git('add', 'a b.png')
+        self.git('commit', '-q', '-m', 'shot')
+        sha = self.git('rev-parse', 'HEAD')
+        self.assertEqual(self.forge('repo', 'raw-url', '--sha', 'HEAD', 'a b.png').stdout, f'{self.world.raw}/{sha}/a%20b.png\n')
+        for revision, path in ((SHA, 'a b.png'), ('HEAD', 'none.png'), ('HEAD~1', 'a b.png')):
+            self.assertExit(64, self.forge('repo', 'raw-url', '--sha', revision, path))
+        self.assertEqual(self.calls(), [])
 
     def test_writes(self):
         self.world.writes()
