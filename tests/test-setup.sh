@@ -345,4 +345,29 @@ done
 N=$(find "$R/.claude/super-board/backup" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')
 [ "$N" = 2 ] || fail "two fixes must keep two distinct backups, got $N"
 
-echo "PASS: test-setup.sh (14 scenarios)"
+# 15 — a GitLab board: glab instead of gh, one config per project, warnings, and still locked.
+L="$WORK/lab"; C="$L/.claude/super-board/configs"; mkdir -p "$C" "$WORK/glab"; git -C "$L" init -q
+git -C "$L" remote add origin git@gitlab.test:Group/Team/App.git
+lab() { printf '{"forge":"gitlab","host":"claude","gitlab":{"url":"%s","project":"%s"}}' "$2" "$3" > "$C/$1.json"; }
+glab() { printf '#!/bin/sh\necho "glab %s (abc)"\n' "$1" > "$WORK/glab/glab"; chmod +x "$WORK/glab/glab"; }
+labcheck() { RC=0; OUT=$(PATH="$WORK/glab:$NOBIN" "$(command -v python3)" "$SETUP" check --root "$L" "$@") || RC=$?; }
+lab a https://gitlab.test group/team/app
+labcheck
+[ "$RC" = 66 ] || fail "a GitLab board is locked: want 66, got $RC"
+echo "$OUT" | q '.locked and (.verification[] | test("not fully supported yet"))' || fail "the lock must be named: $OUT"
+echo "$OUT" | q '[.needs[].name] | index("glab") and (index("gh") | not)' || fail "a GitLab board needs glab, not gh: $OUT"
+echo "$OUT" | q '.forge_errors == {} and .forge_warnings == {}' || fail "a good GitLab config has nothing to say: $OUT"
+glab 1.138.9; labcheck
+echo "$OUT" | q '[.needs[].name] | index("glab")' || fail "glab 1.138 is too old: $OUT"
+glab 1.139.0; labcheck
+echo "$OUT" | q '[.needs[].name] | index("glab") | not' || fail "glab 1.139.0 is enough: $OUT"
+lab b https://gitlab.test Group/Team/App; labcheck
+echo "$OUT" | q '.forge_errors | to_entries | length == 1 and (.[0].key | endswith("b.json")) and (.[0].value | test("a.json already uses"))' \
+  || fail "two configs for one project is an error: $OUT"
+lab b http://gitlab.test group/other; labcheck --text
+echo "$OUT" | grep -q '⚠ .*b.json: http://gitlab.test is not encrypted.*origin does not look like the GitLab project group/other' || fail "http and origin warnings: $OUT"
+lab b 'https://user:s3cret@gitlab.test' group/other; labcheck --text
+echo "$OUT" | grep -q '✗ .*b.json' || fail "a bad address is an error: $OUT"
+case "$OUT" in *s3cret*) fail "the address must not be echoed" ;; esac
+
+echo "PASS: test-setup.sh (15 scenarios)"

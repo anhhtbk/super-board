@@ -88,7 +88,8 @@ Run the same preconditions as `run.md` §Preconditions, minus PID checks:
 1. Config exists and validates against `config-schema.json`. Run
    `python3 .claude/bin/super-board-verification-ready.py --config <config>`; exit 9
    stops before dispatch until the owning project's verification commands are configured.
-   Preserve work; repair setup and restart explicitly, never bounce to Build.
+   Preserve work; repair setup and restart explicitly, never bounce to Build. Exit 66: the
+   config's forge is not supported yet; stop and dispatch nothing.
 2. Production-merge guard: refuse `base_branch: main` + `human_approves_merge:
    false` when deploy markers exist (same rule as super-board-run.sh).
 3. Worktree check: if legacy `.worktrees/issue-*` exists, halt for inspection/move

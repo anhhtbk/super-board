@@ -41,7 +41,8 @@ Before the first option rewrite it also saves the original card statuses to
 .claude/super-board/backup/board-<number>-<ts>.json for manual recovery.
 No card is deleted. Detected concurrent edits are preserved or halt recovery.
 
-Exit: 0 ok · 1 check found red items · 2 a gh call failed · 64 usage · 66 pack not found.
+Exit: 0 ok · 1 check found red items · 2 a gh call failed · 64 usage · 66 pack not found, or a
+config names a forge that is not supported yet.
 Stdlib only.
 """
 from __future__ import annotations
@@ -50,6 +51,7 @@ import contextlib
 import hashlib
 import datetime as dt
 import glob
+import importlib.util
 import json
 import os
 import platform
@@ -57,6 +59,7 @@ import re
 import shutil
 import subprocess
 import sys
+from urllib.parse import urlsplit
 
 COLUMNS = ["Backlog", "Ready", "Building", "QA", "Review", "Blocked", "Done"]
 HOSTS = ("claude", "codex", "opencode")  # config `host`; super-board-host.sh accepts the same
@@ -73,7 +76,7 @@ OLD_LABELS = {
 }
 SKILLS = ["super-board", "super-build", "super-qa", "super-review", "super-collect", "visual", "git-sync", "ui-refine-loop", "pr-security-review"]
 OLD_SKILL_DIRS = ["super-refine", "cleanup-wt", "arch-loop"]
-BIN = ["super-board-project-verifier.py", "super-board-skills-ready.py", "super-board-host.sh", "super-board-codex-wave.sh", "super-board-lane.sh", "super-board-codex-lane.sh", "super-board-calibration.py", "super-board-verification-ready.py", "super-board-github-read.py", "super-board-collect-state.py", "super-board-run.sh", "super-board-gh-guard.sh", "super-board-card.sh", "super-board-status.py", "super-board-wave-plan.sh",
+BIN = ["super-board-project-verifier.py", "super-board-skills-ready.py", "super-board-host.sh", "super-board-codex-wave.sh", "super-board-lane.sh", "super-board-codex-lane.sh", "super-board-calibration.py", "super-board-verification-ready.py", "super-board-github-read.py", "super-board-forge.py", "super-board-forge-github.py", "super-board-forge-gitlab.py", "super-board-forge-git.py", "super-board-collect-state.py", "super-board-run.sh", "super-board-gh-guard.sh", "super-board-card.sh", "super-board-status.py", "super-board-wave-plan.sh",
        "super-board-deps.sh", "super-board-preflight.sh", "super-board-merge-gate.sh",
        "super-board-merge-policy.py", "super-board-approval.py", "super-board-env-check.sh", "super-board-agents-md.py",
        "super-board-settings.py", "super-board-setup.py", "super-board-usage.sh", "super-board-pr-body.sh",
@@ -90,6 +93,10 @@ TOOLS = {
             "dnf": "sudo dnf install -y git", "win": "winget install --id Git.Git -e"}),
     "gh": ("reads and moves cards on GitHub", {"mac": "brew install gh", "apt": "sudo apt-get install -y gh",
            "dnf": "sudo dnf install -y gh", "win": "winget install --id GitHub.cli -e"}),
+    "glab": ("reads and moves cards on GitLab, version 1.139.0 or newer", {"mac": "brew install glab",
+             "apt": "sudo apt-get install -y ./glab_*_linux_*.deb  # from https://gitlab.com/gitlab-org/cli/-/releases",
+             "dnf": "sudo dnf install -y ./glab_*_linux_*.rpm  # from https://gitlab.com/gitlab-org/cli/-/releases",
+             "win": "winget install --id GLab.GLab -e"}),
     "jq": ("the board scripts read JSON with it", {"mac": "brew install jq", "apt": "sudo apt-get install -y jq",
            "dnf": "sudo dnf install -y jq", "win": "winget install --id jqlang.jq -e"}),
     "node": ("the helper installer; actual skill files are checked separately",
@@ -296,6 +303,47 @@ def installed_version(root):
     return read(os.path.join(root, ".claude", "skills", "super-board", "VERSION")) or None
 
 
+def forge_check(root, paths):
+    """What each config says about its forge, offline: (forges in use, errors, warnings)."""
+    spec = importlib.util.spec_from_file_location("super_board_forge", os.path.join(os.path.dirname(os.path.abspath(__file__)), "super-board-forge.py"))
+    forge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(forge)
+    forges, errors, warnings, boards = set(), {}, {}, {}
+    origin = re.sub(r"\.git$", "", forge.git("remote", "get-url", "origin", cwd=root).rstrip("/")).lower()
+    for p in paths:
+        rel = os.path.relpath(p, root)
+        try:
+            config = forge.read_config(p)
+        except forge.ForgeError as error:
+            errors[rel] = str(error)
+            continue
+        forges.add(forge.forge_of(config))
+        if forge.forge_of(config) != "gitlab":
+            continue
+        url, project = config["gitlab"]["url"], config["gitlab"]["project"]
+        first = boards.setdefault(forge.board_key(config), rel)
+        if first != rel:
+            errors[rel] = f"{first} already uses the GitLab project {project}; one project has one config"
+        said = []
+        host = urlsplit(url).hostname
+        if url.startswith("http://") and not (host in ("localhost", "::1") or re.fullmatch(r"127\.[0-9.]+", host)):
+            said.append(f"{url} is not encrypted: the bot's token travels in clear text")
+        if origin and not re.search(rf"[/:]{re.escape(project.lower())}$", origin):
+            said.append(f"the remote origin does not look like the GitLab project {project}")
+        if said:
+            warnings[rel] = "; ".join(said)
+    return forges, errors, warnings
+
+
+def glab_ready():
+    """Is a glab new enough on PATH?"""
+    try:
+        found = re.search(r"(\d+)\.(\d+)\.(\d+)", run(["glab", "--version"]).stdout or "")
+    except OSError:
+        return False
+    return bool(found) and tuple(map(int, found.groups())) >= (1, 139, 0)
+
+
 def check(root, pack, host="claude", home=None, catalog=None):
     claude = os.path.join(root, ".claude")
     pack_version = read(os.path.join(pack, "VERSION")) if pack else None
@@ -315,13 +363,17 @@ def check(root, pack, host="claude", home=None, catalog=None):
     configs = {}
     verification = {}
     host_errors = {}
-    for p in sorted(glob.glob(os.path.join(claude, "super-board", "configs", "*.json"))):
+    locked = False
+    paths = sorted(glob.glob(os.path.join(claude, "super-board", "configs", "*.json")))
+    forges, forge_errors, forge_warnings = forge_check(root, paths)
+    for p in paths:
         cfg = load_json(p)
         ready = subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__),
                                 "super-board-verification-ready.py"), "--config", p],
                                capture_output=True, text=True)
         if ready.returncode:
             verification[os.path.relpath(p, root)] = ready.stderr.strip()
+            locked = locked or ready.returncode == 66
         if isinstance(cfg, dict):
             if "host" in cfg and cfg["host"] not in HOSTS:
                 host_errors[os.path.relpath(p, root)] = (
@@ -336,8 +388,9 @@ def check(root, pack, host="claude", home=None, catalog=None):
     from_v = upgrade_rec.get("from") or (have_v if have_v and pack_version and vtuple(have_v) < vtuple(pack_version) else None)
     fam = os_family()
     needs = []
-    for t in ("git", "gh", "jq", "node"):
-        if not have(t if t != "node" else "npx"):
+    clis = [cli for name, cli in (("github", "gh"), ("gitlab", "glab")) if name in (forges or {"github"})]
+    for t in ("git", *clis, "jq", "node"):
+        if not (glab_ready() if t == "glab" else have(t if t != "node" else "npx")):
             why, cmds = TOOLS[t]
             cmd = cmds[fam]
             if t == "node":
@@ -358,13 +411,13 @@ def check(root, pack, host="claude", home=None, catalog=None):
         ok.append("required worker skills resolved for " + host)
     if security_audit:
         ok.append("security-audit skill installed (optional, run on demand)")
-    red = bool(missing or old_dirs or configs or verification or host_errors or not git or needs or not helpers)
+    red = bool(missing or old_dirs or configs or verification or host_errors or forge_errors or not git or needs or not helpers)
     return {
         "root": root, "pack": pack, "pack_version": pack_version, "installed_version": have_v,
         "upgrade": older, "from": from_v or ("older" if older else None),
         "added_skills": upgrade_rec.get("added_skills", []),
         "missing": missing, "old_dirs": old_dirs, "configs": configs, "verification": verification,
-        "host_errors": host_errors, "git": git,
+        "host_errors": host_errors, "forge_errors": forge_errors, "forge_warnings": forge_warnings, "locked": locked, "git": git,
         "helper_skills": helpers, "security_audit": security_audit, "helper_readiness": readiness, "needs": needs, "os": fam, "ok": ok, "green": not red,
     }
 
@@ -499,6 +552,10 @@ def text_report(res):
         lines.append("  ✗ " + res["helper_readiness"]["error"])
     for path, error in {**res.get("verification", {}), **res.get("host_errors", {})}.items():
         lines.append(f"  ✗ {path}: {error}")
+    for path, error in res.get("forge_errors", {}).items():
+        lines.append(f"  ✗ {path}: {error}")
+    for path, warning in res.get("forge_warnings", {}).items():
+        lines.append(f"  ⚠ {path}: {warning}")
     for n in res.get("needs", []):
         lines.append(f"  Needs your machine: {n['name']} isn't installed. It's needed for {n['why']}.")
         lines.append(f"    {n['command']}")
@@ -1010,10 +1067,11 @@ def main(argv):
             if res.get("error") == "pack-not-found":
                 print(json.dumps(res, indent=1))
                 return 66
+            code = 66 if res.get("locked") else 0 if res["green"] else 1
             if "--text" in rest:
                 print(text_report(res))
-                return 0 if res["green"] else 1
-            return out(res, 0 if res["green"] else 1)
+                return code
+            return out(res, code)
         if cmd == "migrate-config":
             path = rest[0] if rest and not rest[0].startswith("-") else None
             if not path:

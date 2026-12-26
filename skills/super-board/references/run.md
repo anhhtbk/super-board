@@ -67,7 +67,7 @@ bounded receipt and delegate the external skill after normal final reconciliatio
 
 | Check | Action on fail |
 |---|---|
-| Usable verification commands | Run `python3 .claude/bin/super-board-verification-ready.py --config <config>`. Exit 9 halts setup before dispatch: configure the owning project's checks, then restart explicitly. |
+| Usable verification commands | Run `python3 .claude/bin/super-board-verification-ready.py --config <config>`. Exit 9 halts setup before dispatch: configure the owning project's checks, then restart explicitly. Exit 66 means the config's forge is not supported yet: stop, dispatch nothing. |
 | Active config exists | Halt: "Run `super-board onboard` first." |
 | Project + required columns exist | Halt: "Project / columns missing. Run `super-board onboard` to repair." |
 | Forge login valid (`auth status`; board readable) | Halt with its error. How to sign in again is in your forge's notes (`forge/github.md` → "Signing in"). |

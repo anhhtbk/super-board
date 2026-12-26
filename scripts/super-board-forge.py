@@ -94,7 +94,7 @@ from types import SimpleNamespace
 
 NOT_FOUND, CLAIM_LOST, USAGE, CONFIG, REFUSED, HALTED = 3, 11, 64, 66, 69, 79
 FORGES = ('github', 'gitlab')
-ADAPTERS = {'github': 'super-board-forge-github.py'}
+ADAPTERS = {'github': 'super-board-forge-github.py', 'gitlab': 'super-board-forge-gitlab.py'}
 STATE = Path('.claude/super-board')
 
 # The whole data contract: a name outside its set exits 64.
@@ -149,6 +149,19 @@ def github_name(remote):
     return text if re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', text) else ''
 
 
+def gitlab_block(config, path):
+    """The gitlab block with a clean url. It never holds a login."""
+    block = config.get('gitlab') if isinstance(config.get('gitlab'), dict) else {}
+    url, project = str(block.get('url', '')).rstrip('/'), block.get('project')
+    found = re.fullmatch(r'https?://(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::([0-9]{1,5}))?(?:/[\w.~-]+)*', url, re.ASCII)
+    if not found or int(found[1] or 1) not in range(1, 65536):
+        # Not repeated here: it may hold a token.
+        raise ForgeError(CONFIG, f'{path}: gitlab.url must be http(s)://host[:port][/subpath], with no user, token or query in it')
+    if not re.fullmatch(r'[\w.-]+(?:/[\w.-]+)+', str(project), re.ASCII):
+        raise ForgeError(CONFIG, f'{path}: gitlab.project is {project!r}; use the full path, like group/team/app')
+    return {**block, 'url': url, 'project': project}
+
+
 def read_config(path):
     """Parse one config. Read once: the path may be a pipe."""
     try:
@@ -161,6 +174,8 @@ def read_config(path):
         raise ForgeError(CONFIG, f'config is not a JSON object: {path}')
     if config.get('forge', 'github') not in FORGES:
         raise ForgeError(CONFIG, f'{path}: "forge" is {config["forge"]!r}; use "github" or "gitlab"')
+    if forge_of(config) == 'gitlab':
+        config['gitlab'] = gitlab_block(config, path)
     return config
 
 
@@ -171,16 +186,16 @@ def forge_of(config):
 def board_key(config):
     """The forge and repo a config names."""
     if forge_of(config) == 'gitlab':
-        block = config.get('gitlab') or {}
-        return 'gitlab', str(block.get('url', '')).rstrip('/'), block.get('project')
+        return 'gitlab', config['gitlab']['url'].lower(), config['gitlab']['project'].lower()
     remote = (config.get('repo') or {}).get('remote')
     return 'github', (github_name(remote) or remote or '').lower()
 
 
-def find_config(explicit=None, root=None):
+def find_config(explicit=None, root=None, repo=None):
     """The config to use, or {} when the project has none. Configs of one forge that
     name different repos give {'forge', 'ambiguous'}: enough for the halt file and for
-    a call with --repo, an error for anything else."""
+    a call with --repo, an error for anything else. On GitLab --repo picks the config,
+    which also says which server and which bot."""
     if explicit:
         return read_config(explicit)
     root = Path(root or git('rev-parse', '--show-toplevel') or '.')
@@ -193,6 +208,9 @@ def find_config(explicit=None, root=None):
         message = 'several boards are configured (' + ', '.join(path.stem for path in paths) + '); pass --config <file>'
         if len({forge_of(config) for config in configs}) > 1:
             raise ForgeError(CONFIG, message)
+        same = [config for config in configs if repo and forge_of(config) == 'gitlab' and board_key(config)[2] == repo.lower()]
+        if len({board_key(config) for config in same}) == 1:
+            return same[0]
         return {'forge': forge_of(configs[0]), 'ambiguous': message}
     if len({json.dumps(config.get('project'), sort_keys=True) for config in configs}) > 1:
         # Same repo, two GitHub projects: enough for a repo or a change, not for a card.
@@ -213,7 +231,7 @@ class Board:
     """What an adapter needs to know about the call."""
 
     def __init__(self, config=None, repo=None, best_effort=False):
-        self.config = find_config(config)
+        self.config = find_config(config, repo=repo)
         self.forge = forge_of(self.config)
         self.repo_override = repo
         self.best_effort = best_effort
@@ -226,10 +244,19 @@ class Board:
         """Who claims cards; '' when this board has no bot."""
         return given or (self.config.get('notifications') or {}).get('bot_identity') or self.config.get('bot_identity') or ''
 
+    def gitlab(self):
+        """The url and project of a GitLab board."""
+        if 'gitlab' not in self.config:
+            raise ForgeError(CONFIG, self.config['ambiguous'])
+        return self.config['gitlab']
+
     def repo(self):
-        """The one remote parser: --repo, the config, then origin. 66 when none names a repo."""
+        """The one remote parser: --repo, the config, then origin. 66 when none names a repo.
+        A GitLab board is named by its config only."""
         if self.repo_override:
             return self.repo_override
+        if self.forge == 'gitlab':
+            return self.gitlab()['project']
         remote = (self.config.get('repo') or {}).get('remote') or git('remote', 'get-url', 'origin')
         name = github_name(remote)
         if not name:
@@ -249,8 +276,6 @@ def connect(config=None, repo=None, best_effort=False):
 
 
 def adapter(board):
-    if board.forge not in ADAPTERS:
-        raise ForgeError(CONFIG, f'"forge": "{board.forge}" is not fully supported yet')
     return load(ADAPTERS[board.forge]).Adapter(board, SimpleNamespace(**globals()))
 
 
@@ -436,7 +461,11 @@ def call(*argv):
         raise ForgeError(CONFIG, board.config['ambiguous'])
     if name == 'help --lane':
         return lane_help(args.lane, adapter(board), args.config)
-    data = getattr(adapter(board), re.sub('[ -]', '_', name))(args)
+    forge = adapter(board)
+    method = getattr(forge, re.sub('[ -]', '_', name), None)
+    if not method:
+        raise ForgeError(CONFIG, f'{name} is not fully supported yet on {forge.name}')
+    data = method(args)
     return pick(kind, args.fields, data) if kind else data
 
 

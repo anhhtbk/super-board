@@ -79,13 +79,13 @@ def check_halt():
         raise ReadHalted('GitHub reads are halted; inspect the saved reason and explicitly restart the run')
 
 
-def halt(reason, attempts, operation=None):
+def halt(reason, attempts, operation=None, **more):
     path = halt_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     # Exclusive creation keeps the first failure's evidence when workers trip together.
     try:
         with path.open('x') as stream:
-            json.dump({'reason': reason, 'attempts': attempts, 'at': int(time.time()), 'operation': operation}, stream)
+            json.dump({'reason': reason, 'attempts': attempts, 'at': int(time.time()), 'operation': operation, **more}, stream)
     except FileExistsError:
         pass
     raise ReadHalted(reason)

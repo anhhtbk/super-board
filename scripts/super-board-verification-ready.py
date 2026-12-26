@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Read-only verification configuration gate. Exit 9 means repair setup, not code."""
+"""Read-only configuration gate, run before any dispatch. Exit 9 means repair setup, not
+code; exit 66 means the board's forge is not supported yet."""
 import argparse
 import json
 import sys
@@ -29,6 +30,9 @@ def main():
         else:
             with open(args.config, encoding="utf-8") as source:
                 config = json.load(source)
+        if isinstance(config, dict) and config.get("forge") == "gitlab":
+            print('forge: "gitlab" is not fully supported yet. No merge or dispatch was authorized.', file=sys.stderr)
+            return 66
         error = readiness_error(config)
     except (OSError, ValueError) as exc:
         error = f"cannot read config: {exc}"

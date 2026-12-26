@@ -73,4 +73,12 @@ RC=0; bash "$S" --config "$T/missing.json" >/dev/null 2>&1 || RC=$?
 RC=0; run --bogus >/dev/null 2>&1 || RC=$?
 [ "$RC" -eq 64 ] || fail "unknown arg should exit 64, got $RC"
 
-echo 'PASS: test-throttle.sh (graphql reading, ladder, floor, lane failures, dry-run)'
+# 8 — a GitLab board is never stepped down, and gh is never asked.
+cfg '{"forge":"gitlab","max_workers":3}'
+echo '[{"number":7,"detail":"API rate limit exceeded"}]' > "$T/results.json"
+mkdir "$T/nogh"; printf '#!/bin/sh\necho called >> "%s"\n' "$T/gh-called" > "$T/nogh/gh"; chmod +x "$T/nogh/gh"
+OUT=$(PATH="$T/nogh:$PATH" bash "$S" --config "$T/cfg.json" --results "$T/results.json")
+echo "$OUT" | jq -e '.hit == false and .from == 3 and .to == 3 and .wrote == false' >/dev/null || fail "gitlab: $OUT"
+[ ! -e "$T/gh-called" ] || fail "a GitLab board must not call gh"
+
+echo 'PASS: test-throttle.sh (graphql reading, ladder, floor, lane failures, dry-run, gitlab)'

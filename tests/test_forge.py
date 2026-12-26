@@ -7,9 +7,8 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'fixtures'))
-from forge_case import ForgeCase, ROOT  # noqa: E402
+from forge_case import GITLAB, ForgeCase, ROOT  # noqa: E402
 
-GITLAB = {'forge': 'gitlab', 'gitlab': {'url': 'https://gitlab.example.com', 'project': 'group/team/app'}}
 QUOTA = {'resources': {'graphql': {'remaining': 5000, 'reset': 1, 'limit': 5000, 'used': 0},
                        'core': {'remaining': 4870, 'reset': 1, 'limit': 5000, 'used': 130}}}
 GQL_QUOTA = {'data': {'rateLimit': {'limit': 5000, 'remaining': 4120, 'used': 880, 'resetAt': '2026-01-01T00:00:00Z'}}}
@@ -84,8 +83,13 @@ class WhichBoard(ForgeCase):
         self.assertExit(66, self.forge('repo', 'get', '--config', self.root / 'none.json'), 'not found')
 
     def test_gitlab_is_locked(self):
-        self.config('lab', **GITLAB)
-        self.assertExit(66, self.forge('run', 'check'), 'not fully supported yet')
+        """No run starts on one before every part is there; the verbs themselves work, for tests."""
+        path = self.config('lab', **GITLAB, verify_commands=['true'], repo={'path': str(self.root)})
+        ready = ROOT / 'scripts/super-board-verification-ready.py'
+        self.assertExit(66, self.run_cmd('python3', ready, '--config', path), 'not fully supported yet')
+        self.assertExit(66, self.run_cmd('bash', ROOT / 'scripts/super-board-wave-plan.sh', '--config', path), 'not fully supported yet')
+        self.assertExit(66, self.run_cmd('python3', ROOT / 'scripts/super-board-setup.py', 'check', '--root', self.root), 'not fully supported yet')
+        self.assertExit(0, self.forge('run', 'check'))
 
     def test_github_helpers_refuse_a_gitlab_board(self):
         path = self.config('lab', **GITLAB)

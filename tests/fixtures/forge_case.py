@@ -1,4 +1,4 @@
-"""Shared setup for the forge tests: a throwaway repo, a fake gh, no network."""
+"""Shared setup for the forge tests: a throwaway repo, a fake gh, a fake glab, no network."""
 import json
 import os
 from pathlib import Path
@@ -10,6 +10,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 FORGE = ROOT / 'scripts/super-board-forge.py'
 REMOTE = 'https://github.com/acme/app'
+GITLAB = {'forge': 'gitlab', 'gitlab': {'url': 'https://gitlab.example.com', 'project': 'group/team/app'}}
 
 
 class ForgeCase(unittest.TestCase):
@@ -22,12 +23,17 @@ class ForgeCase(unittest.TestCase):
         self.log, self.rules_file, self.halt = (self.temp / name for name in ('calls', 'rules.json', 'halt.json'))
         self.bin = self.temp / 'bin'
         self.bin.mkdir()
-        (self.bin / 'gh').write_text(f'#!/bin/sh\nexec "{sys.executable}" "{ROOT}/tests/fixtures/fake_gh.py" "$@"\n')
-        (self.bin / 'gh').chmod(0o755)
+        for cli in ('gh', 'glab'):
+            (self.bin / cli).write_text(f'#!/bin/sh\nexec "{sys.executable}" "{ROOT}/tests/fixtures/fake_{cli}.py" "$@"\n')
+            (self.bin / cli).chmod(0o755)
+        self.gitlab_file = self.temp / 'gitlab.json'
+        self.home = self.temp / 'home'
+        self.home.mkdir()
         self.env = {key: value for key, value in os.environ.items()
-                    if not key.startswith(('SB_', 'SUPER_', 'BUILD_LOOP_', 'GH_', 'GIT_'))}
+                    if not key.startswith(('SB_', 'SUPER_', 'BUILD_LOOP_', 'GH_', 'GIT_', 'GITLAB_', 'GLAB_', 'GL_'))}
         self.env.update(PATH=f'{self.bin}{os.pathsep}{os.environ["PATH"]}', FAKE_GH_LOG=str(self.log),
-                        FAKE_GH_RULES=str(self.rules_file), SB_GITHUB_HALT_FILE=str(self.halt),
+                        FAKE_GH_RULES=str(self.rules_file), FAKE_GLAB_LOG=str(self.log), FAKE_GLAB_STATE=str(self.gitlab_file), HOME=str(self.home),
+                        SB_GITHUB_HALT_FILE=str(self.halt),
                         SB_GITHUB_RETRY_DELAY='0', PYTHONDONTWRITEBYTECODE='1')
         self.rules()
         self.run_cmd('git', 'init', '-q', '-b', 'main', check=True)
@@ -56,8 +62,12 @@ class ForgeCase(unittest.TestCase):
     def rules(self, *rules):
         self.rules_file.write_text(json.dumps(rules), encoding='utf-8')
 
+    def gitlab(self, state):
+        """What the fake GitLab holds from now on."""
+        self.gitlab_file.write_text(json.dumps(state), encoding='utf-8')
+
     def calls(self):
-        """Every gh call since the last look, as argument lists."""
+        """Every gh or glab call since the last look, as argument lists."""
         if not self.log.exists():
             return []
         lines = self.log.read_text(encoding='utf-8').splitlines()

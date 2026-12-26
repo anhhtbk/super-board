@@ -36,6 +36,12 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$CONFIG" ] && [ -f "$CONFIG" ] || { echo "config not found: ${CONFIG:-<unset>}" >&2; exit 66; }
 
+# GitLab's limits are per minute and the forge module waits them out: nothing to step down for.
+if [ "$(jq -r '.forge // "github"' "$CONFIG")" = gitlab ]; then
+  jq -c '(.max_workers // 0) as $f | {hit:false,why:null,from:$f,to:$f,wrote:false}' "$CONFIG"
+  exit 0
+fi
+
 if [ -n "$RATE" ]; then
   PAYLOAD=$(cat "$RATE")
 else
