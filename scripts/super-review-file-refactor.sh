@@ -92,7 +92,7 @@ EXISTING=$(printf '%s' "$ISSUES_JSON" | jq -r --arg fingerprint "$FINGERPRINT" '
 if [ -n "$EXISTING" ]; then
   # Same shape problem, seen again on a later PR. Add the sighting, don't stack cards.
   python3 "$GITHUB_READ" --check || exit $?
-  gh issue comment "$EXISTING" "${REPO_FLAG[@]}" \
+  gh issue comment "$EXISTING" ${REPO_FLAG[@]+"${REPO_FLAG[@]}"} \
     --body "Seen again during review${PR:+ of #${PR}}.
 
 $(cat "$BODY_FILE")" >/dev/null 2>&1 \
@@ -174,7 +174,7 @@ if [ -n "$AREA" ]; then LABELS+=("area:${AREA}"); fi
 # create` hard-fails on an unknown label, which would lose the finding entirely.
 for l in "${LABELS[@]}"; do
   python3 "$GITHUB_READ" --check || exit $?
-  gh label create "$l" "${REPO_FLAG[@]}" --color BFD4F2 --force >/dev/null 2>&1 || true
+  gh label create "$l" ${REPO_FLAG[@]+"${REPO_FLAG[@]}"} --color BFD4F2 --force >/dev/null 2>&1 || true
 done
 
 LABEL_ARGS=()
@@ -188,7 +188,7 @@ TITLE=$(printf '%s' "$TITLE" | LC_ALL=C sed -E 's/^[^ -~]{1,16} \[[a-z-]+\] [^:]
 SCOPE="${AREA:-${FINGERPRINT%%|*}}"
 SCOPE=$(echo "${SCOPE:-code}" | tr '[:upper:]' '[:lower:]' | sed -E 's#[^a-z0-9._/-]+#-#g; s#^-+|-+$##g')
 python3 "$GITHUB_READ" --check || exit $?
-ISSUE_URL=$(gh issue create "${REPO_FLAG[@]}" \
+ISSUE_URL=$(gh issue create ${REPO_FLAG[@]+"${REPO_FLAG[@]}"} \
   --title "♻️ [refactor] ${SCOPE:-code}: ${TITLE}" \
   --body-file "$BODY_TMP" \
   "${LABEL_ARGS[@]}") || { python3 "$GITHUB_READ" --halt "Issue creation response failed; reconcile fingerprint ${FINGERPRINT} before retrying"; exit 79; }
