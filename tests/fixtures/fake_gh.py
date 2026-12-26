@@ -13,8 +13,11 @@ import sys
 
 args = sys.argv[1:]
 stdin = sys.stdin.read() if '--input' in args or '-' in args[-1:] else None
+call = args if stdin is None else [*args, {'stdin': stdin}]
+if os.environ.get('GH_REPO'):  # it decides which repo {owner}/{repo} is
+    call = [*call, {'GH_REPO': os.environ['GH_REPO']}]
 with open(os.environ['FAKE_GH_LOG'], 'a', encoding='utf-8') as log:
-    log.write(json.dumps(args if stdin is None else [*args, {'stdin': stdin}], ensure_ascii=False) + '\n')
+    log.write(json.dumps(call, ensure_ascii=False) + '\n')
 rules_path = Path(os.environ['FAKE_GH_RULES'])
 rules = json.loads(rules_path.read_text(encoding='utf-8'))
 joined = ' '.join(args)
