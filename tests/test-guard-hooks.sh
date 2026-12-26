@@ -54,6 +54,22 @@ expect deny  guard-secrets.py "$(bash_cmd "bash .claude/bin/super-board-env-chec
 expect deny  guard-secrets.py "$(bash_cmd "bash .claude/bin/super-board-env-check.sh --file $SUB")" "env-check: substitution in args"
 expect allow guard-secrets.py "$(bash_cmd ".claude/bin/super-board-env-check.sh SENTRY_AUTH_TOKEN")" "env-check direct call"
 expect allow guard-secrets.py "$(bash_cmd "  sh /abs/path/.claude/bin/super-board-env-check.sh	--file=${D}.local K ")" "env-check sh, tab, abs path"
+# GitLab: the bot's token files, glab's own login, and the glab commands that print a token.
+SBT=.config/super-board; GLC=glab-cli/config.yml
+expect deny  guard-secrets.py "$(bash_cmd "cat ~/$SBT/app.token")"        "bot token file"
+expect deny  guard-secrets.py "$(bash_cmd "cd ~/$SBT && cat *")"          "cd into the bot token folder"
+expect deny  guard-secrets.py "$(payload PreToolUse Read "{\"file_path\":\"/home/u/$SBT/app.token\"}")" "Read bot token file"
+expect deny  guard-secrets.py "$(payload PreToolUse Grep "{\"path\":\"/home/u/$SBT\"}")" "Grep bot token folder"
+expect deny  guard-secrets.py "$(bash_cmd "cat '/Users/u/Library/Application Support/$GLC'")" "glab login file"
+expect deny  guard-secrets.py "$(payload PreToolUse Read "{\"file_path\":\"/home/u/.config/$GLC\"}")" "Read glab login file"
+expect deny  guard-secrets.py "$(bash_cmd "glab auth status -t")"         "glab auth status -t"
+expect deny  guard-secrets.py "$(bash_cmd "glab auth status --hostname h:1 --show-token | tail -1")" "glab auth status --show-token"
+expect deny  guard-secrets.py "$(bash_cmd "glab auth status -at")"        "glab auth status, joined short flags"
+expect deny  guard-secrets.py "$(bash_cmd "glab config get token --host h")" "glab config get token"
+expect deny  guard-secrets.py "$(bash_cmd "glab config get -h h token")"  "glab config get, host first"
+expect allow guard-secrets.py "$(bash_cmd "glab auth status --hostname h:1")" "glab auth status without a token flag"
+expect allow guard-secrets.py "$(bash_cmd "glab config get editor")"      "glab config get another key"
+expect allow guard-secrets.py "$(bash_cmd "ls .claude/super-board/configs")" "board config folder is not the token folder"
 
 # ---- guard-key-literals -----------------------------------------------------
 ANT="sk-""ant-$(printf 'a%.0s' $(seq 1 30))"
@@ -62,6 +78,13 @@ write() { payload PreToolUse Write "$(jq -cn --arg c "$1" '{file_path:"/x/a.ts",
 expect deny  guard-key-literals.py "$(write "const k = \"$ANT\";")"                 "anthropic key in Write"
 expect deny  guard-key-literals.py "$(payload PreToolUse Edit "$(jq -cn --arg s "aws = '$AWS'" '{new_string:$s}')")" "aws key in Edit"
 expect deny  guard-key-literals.py "$(bash_cmd "echo 'K=$ANT' >> src/conf.sh")"      "key via Bash heredoc/echo"
+TAIL="$(printf 'aB3_%.0s' 1 2 3 4 5)"
+for p in glpat gloas gldt glrt glrtr glcbt gljsrt glptt glft glimt glagent glwt glsoat glffct glhcat; do
+  expect deny guard-key-literals.py "$(write "$p-$TAIL")"                             "bare GitLab token ($p)"
+done
+expect deny  guard-key-literals.py "$(write "$(printf 'glpat%s' "-$TAIL.01.x")")"      "GitLab token with a dotted suffix"
+expect deny  guard-key-literals.py "$(bash_cmd "git clone http://oauth2:$(printf 'glpat%s' "-$TAIL")@localhost:8929/a/b.git")" "GitLab token in a URL"
+expect allow guard-key-literals.py "$(write 'prefixes such as glpat- and gldt-short')"  "prefix alone is not a token"
 expect allow guard-key-literals.py "$(write 'const k = process.env.ANTHROPIC_API_KEY;')" "env read allowed"
 expect allow guard-key-literals.py "$(write "api_key = \"YOUR_KEY_placeholder_value_1234567\"")" "placeholder allowed"
 expect allow guard-key-literals.py "$(payload PreToolUse Read '{"file_path":"/x"}')"   "other tool ignored"
@@ -108,6 +131,13 @@ pp allow 'git push --force-with-lease origin feat'      "force push to feature b
 pp allow 'git push'                                     "bare push on a feature branch"
 pp allow 'git push origin --tags'                       "tags only"
 pp allow 'echo "git push --force origin main"'          "quoted text is not a command"
+pp deny  'git push -o merge_request.auto_merge origin feat'                "push option auto_merge"
+pp deny  'git push --push-option=merge_request.merge_when_pipeline_succeeds=true' "push option merge_when_pipeline_succeeds"
+pp deny  'git push -omerge_request.auto_merge origin feat'                 "push option joined to -o"
+pp deny  'git push -o ci.skip --push-option "merge_request.auto_merge" origin feat' "second push option"
+pp deny  'git -c push.pushOption=merge_request.auto_merge push origin feat' "push option through -c"
+pp allow 'git push -o merge_request.create -o ci.skip origin feat'         "other push options"
+pp allow 'git push -o merge_request.title="merge_request.auto_merge" origin feat' "auto_merge only as a value"
 OUT=$(printf '%s' "$(bash_cmd 'git push --force origin main' "$REPO")" | SB_ALLOW_PROTECTED_PUSH=1 CLAUDE_PROJECT_DIR="$REPO" python3 "$H/guard-protected-push.py")
 [ -z "$OUT" ] || fail "SB_ALLOW_PROTECTED_PUSH=1 should turn the guard off"; PASS=$((PASS + 1))
 rm -rf "$REPO"

@@ -30,6 +30,9 @@ KEY_RE = re.compile("|".join([
     r"sbp_[a-f0-9]{40}",
     r"r8_[A-Za-z0-9]{35,}",
     r"hf_[A-Za-z0-9]{30,}",
+    # GitLab: personal/project/bot, OAuth, deploy, runner, CI job, trigger, feed, mail, agent,
+    # workspace, SCIM, feature flag and Helm chart tokens.
+    r"(?<![A-Za-z0-9])gl(?:pat|oas|dt|rt|rtr|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat)-[A-Za-z0-9._-]{20,}",
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
     r"(?:api[_-]?key|secret|token|password|passwd|bearer)[A-Za-z_]*" + Q + r"?\s*[:=]\s*" + Q
     + r"[A-Za-z0-9_/+=.-]{24,}" + Q,
