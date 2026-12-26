@@ -45,6 +45,14 @@ const base = { configPath: 'c.json' }
   // 1b — ui-refine-loop is standalone: no lane prompt mentions it.
   ;['build:#7', 'qa:#7', 'review:#7'].forEach((l) => /ui-refine-loop|qa-hook/.test(a.prompts[l]) && fail(`${l} must not trigger ui-refine-loop`))
 
+  // 1c — every prompt gets its verbs from the forge module, for its own lane, and names no forge command.
+  for (const [label, lane] of [['classify:#7', 'classify'], ['preflight:#7', 'preflight'], ['build:#7', 'build'], ['qa:#7', 'qa'], ['review:#7', 'review']]) {
+    const p = a.prompts[label] || fail(label + ' did not run')
+    p.includes(`.claude/bin/super-board-forge.py help --lane ${lane} --config "c.json"`) || fail(label + ' must run help --lane ' + lane)
+    ;/exit 79/i.test(p) || fail(label + ' must keep the stop rule')
+    ;/\bgh (api|issue|pr|project)\b|\bglab\b|github-read|board-card\.sh/.test(p) && fail(label + ' names a forge command')
+  }
+
   // 2 — a re-review bounce surfaces round-1 counts in the wave summary.
   const b = await run({ ...base, cards: [{ number: 9, status: 'Review', title: 't' }] },
     () => ({ status: 'bounced', column: 'Ready', detail: '1 prior finding not fixed',

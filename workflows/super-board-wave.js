@@ -40,19 +40,14 @@ if (input.tier && !['low', 'medium', 'high'].includes(input.tier)) {
 }
 
 let halted = false
-// Valid form per --kind, from validate() in scripts/super-board-github-read.py (#32).
-const READ_SHAPES = [
-  `Read shapes (helper: .claude/bin/super-board-github-read.py --kind <kind> -- <gh args>):`,
-  `- issue title+body: --kind issue -- issue view <N> --json number,title,body`,
-  `- issue comments: --kind comments -- api repos/{owner}/{repo}/issues/<N>/comments --paginate --slurp (zero comments = [[]])`,
-  `- other JSON, incl. maybe-empty lists: --kind json -- <gh args> (no --jq that prints a plain string)`,
-  `- PR branch+head: --kind head -- pr view <N> --json headRefName,headRefOid --jq '"\\(.headRefName) \\(.headRefOid)"'`,
-  `- PR body+head: --kind body -- pr view <N> --json body,headRefOid`,
-  `- PR metadata: --kind metadata -- pr view <N> --json files,labels,body,additions,deletions,changedFiles`,
-  `- issue state: --kind state -- issue view <N> --json state --jq .state`,
-  `A read whose output misses its shape exits 64 for that call only and prints the valid form: fix the read, do not halt.`,
+// Which verbs a lane may call and how, for the forge this board is on: printed by
+// the forge module, so this script never names a forge's own commands.
+const FORGE = '.claude/bin/super-board-forge.py'
+const FORGE_CALLS = (lane) => [
+  `Before any forge call, run ${FORGE} help --lane ${lane} --config "${input.configPath}" and follow it: it lists this lane's verbs, fields and exit codes for this board's forge. Call the forge only through those verbs.`,
+  `Verification-readiness exit 9 means missing/unusable config.verify_commands: preserve card/worktree/approval/claims, report status=halted (preflight verdict=halted), stop dispatch, repair project configuration before explicit restart; no Build bounce or automatic retries.`,
+  `Exit 79 means the run is halted. Check ${FORGE} run check before any forge write, migration, or merge. On exit 79 preserve worktree/card/approval/claims, make no more forge calls, and report status=halted (preflight verdict=halted). Exit 64 means that one call was wrong and nothing was sent: fix the call, do not halt. Never retry a mutation. Config: ${input.configPath}.`,
 ].join('\n')
-const READ_FAILURE = READ_SHAPES + '\n' + `Verification-readiness exit 9 means missing/unusable config.verify_commands: preserve card/worktree/approval/claims, report status=halted (preflight verdict=halted), stop dispatch, repair project configuration before explicit restart; no Build bounce or automatic retries. ` + `Required GitHub reads use .claude/bin/super-board-github-read.py: three total attempts, exit 79 means run halted. Check --check before any GitHub write, migration, or merge. On exit 79 preserve worktree/card/approval/claims, make no more GitHub calls, and report status=halted (preflight verdict=halted). Never retry a mutation. Config: ${input.configPath}.`
 
 const CLASSIFY_SCHEMA = {
   type: 'object',
@@ -108,8 +103,8 @@ const LANE = {
 // the proof and the merge. See run.md → Reviewer lifecycle step 5.
 
 // Review remembers: a card back in Review after a bounce is graded against the
-// last Reviewer report first (run.md → Reviewer step 3b). The lookup is one gh
-// call by marker, so the lane does it — this script never sees PR comments.
+// last Reviewer report first (run.md → Reviewer step 3b). The lookup is one
+// read by marker, so the lane does it — this script never sees PR comments.
 const REVIEW_MEMORY = [
   `Before reviewing, load prior_report: the newest PR comment containing "<!-- super-review:report -->" (run.md → Reviewer step 3b).`,
   `None → first review, behave as usual. Found → round 1 marks each prior finding fixed / not fixed / no longer applies;`,
@@ -126,13 +121,11 @@ const REVIEW_MEMORY = [
   `Exit 8 = 🙋 needs you (migration for a DB the robot may not touch, failed migrate, declared human step): Blocked with the 🙋 template, exact commands from its needs-you lines, label needs-you.`,
 ]
 
-// GitHub budget (rate-limit-etiquette.md → "Price list"). Measured 2026-10-04: a
-// 3-card wave spent ~2,850 of 5,000 GraphQL points/hr, nearly all of it lanes
-// finding a card with `gh project item-list` (~203 points on a 131-card board)
-// and its Status options with `gh project field-list` (101) before each move.
+// Budget (rate-limit-etiquette.md). Measured on GitHub 2026-10-04: a 3-card wave
+// spent ~2,850 of 5,000 points/hr, nearly all of it lanes reading the whole board
+// to find one card, and its columns before each move. card move needs neither.
 const BOARD_IO = () =>
-  `Board moves and reads: .claude/bin/super-board-card.sh --config ${input.configPath} move <issue> <Status> ` +
-  `(1 GraphQL point) · status <issue> · items. Comments, labels, PR reads: REST per .claude/skills/super-board/references/rate-limit-etiquette.md → "Price list". Read GitHub once per decision, never in a sleep loop.`
+  `Board: ${FORGE} card move <issue> <Status> · card status <issue> · card list. Budget: .claude/skills/super-board/references/rate-limit-etiquette.md. Read the forge once per decision, never in a sleep loop.`
 
 // The orchestrator resolves every remaining chain before claims. The runtime has
 // no subprocess API; each worker repeats the deterministic CLI before its writes.
@@ -145,7 +138,7 @@ const SKILLS_CHECK = (cards, lane) => [
 
 const lanePrompt = (lane, card) => [
   SKILLS_CHECK([card], lane),
-  READ_FAILURE,
+  FORGE_CALLS(lane),
   `Run ${LANE[lane].skill} on issue #${card.number} ("${card.title}") for a super-board workflow wave.`,
   `Read .claude/skills/super-board/references/run.md → "${LANE[lane].section}" lifecycle and follow it EXACTLY:`,
   `create your own worktree under .claude/worktrees/, work on the issue branch, post the required PR/issue comments,`,
@@ -235,7 +228,7 @@ const PREFLIGHT_BATCH = 5
 const preflightModel = (input.tier || 'medium') === 'low' ? 'haiku' : 'sonnet'
 const preflightPrompt = (batch) => [
   SKILLS_CHECK(batch),
-  READ_FAILURE,
+  FORGE_CALLS('preflight'),
   `Builder pre-flight for issues ${batch.map((c) => `#${c.number} ("${c.title}")`).join(', ')}. Config: ${input.configPath}.`,
   `Read .claude/skills/super-board/references/run.md → "Builder pre-flight" and follow it EXACTLY. You write no code.`,
   `Other cards in this wave: ${JSON.stringify(input.cards.map(({ number, status, title }) => ({ number, status, title })))}`,
@@ -294,12 +287,12 @@ const results = await pipeline(
     const labels = labelsOf(card)
     const typed = ['qa', 'bug', 'feature'].find((l) => labels.includes(l))
     const cls = await agent(
-      SKILLS_CHECK([card]) + '\n' + READ_FAILURE + '\n' + `Read GitHub issue #${card.number} ("${card.title}") — body (--kind issue) and all comments (--kind comments) — with the read shapes above. ` +
+      SKILLS_CHECK([card]) + '\n' + FORGE_CALLS('classify') + '\n' + `Read issue #${card.number} ("${card.title}"): its body (issue get) and all comments (issue comments). ` +
       `Classify it: kind (feature|bug|qa) and complexity (low|medium|high) judged by the scope of change required. ` +
       (typed
         ? `Its label says "${typed}": return kind "${typed}" — the label routes the card, you never override it.`
         : `It has no type label, so it is built (no label = Building). Return feature or bug — never qa, ` +
-          `which only a person sets. Existing docs/ux/tests/refactor/tech-debt rows keep their label chain: classify complexity without adding feature/bug. For a truly untyped card, re-run skills-ready against a copy of this card with the proposed label before any label write, then add that label: gh issue edit ${card.number} --add-label <kind>.`),
+          `which only a person sets. Existing docs/ux/tests/refactor/tech-debt rows keep their label chain: classify complexity without adding feature/bug. For a truly untyped card, re-run skills-ready against a copy of this card with the proposed label before any label write, then add that label: issue label ${card.number} --add <kind>.`),
       { label: `classify:#${card.number}`, phase: 'Classify', model: classifyModel, schema: CLASSIFY_SCHEMA }
     )
     if (cls && cls.status === 'halted') halted = true

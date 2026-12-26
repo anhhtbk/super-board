@@ -54,6 +54,8 @@ lane review --codex >"$T/out"
 jq -e '.status == "advanced" and .column == "Done"' "$T/out" >/dev/null || fail 'explicit review allowed'
 grep -q -- '--expect-head' "$SB_CODEX_TEST_LOG" || fail 'review must pin reviewed head to merge gate'
 grep -q 'Never run bare gh pr merge' "$SB_CODEX_TEST_LOG" || fail 'review must keep merge protocol'
+python3 "$KIT/scripts/super-board-forge.py" help --lane review --config "$(cd "$T" && pwd -P)/config.json" > "$T/help"
+jq -s -e --rawfile help "$T/help" 'last.prompt | contains($help | rtrimstr("\n"))' "$SB_CODEX_TEST_LOG" >/dev/null || fail 'the prompt must carry help --lane of its lane'
 [ "$(last_model)" = default ] || fail 'no model uses Codex default'
 lane build --codex=flag-model >"$T/out"
 [ "$(last_model)" = flag-model ] || fail 'flag model must reach -m'

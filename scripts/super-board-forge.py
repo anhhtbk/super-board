@@ -304,11 +304,11 @@ DRAFT = [(('--title',), {'required': True}), (('--body-file',), {'required': Tru
 
 # What each kind of agent calls itself; `help --lane` prints the usage of these.
 EVERY_LANE = ('run check', 'run guard', 'run quota', 'issue get', 'issue comments', 'issue comment', 'issue label')
-WORKER = (*EVERY_LANE, 'card status', 'card move', 'card list', 'change get', 'change list', 'change diff', 'change comment',
+WORKER = (*EVERY_LANE, 'issue claim', 'issue release', 'card status', 'card move', 'card list', 'change get', 'change list', 'change diff', 'change comment',
           'change threads', 'change resolve', 'change note', 'change push', 'repo raw-url', 'auth status')
 LANES = {
     'classify': EVERY_LANE,
-    'preflight': (*EVERY_LANE, 'card status', 'card move', 'change get', 'change list', 'change diff'),
+    'preflight': (*EVERY_LANE, 'card status', 'card move', 'card list', 'change get', 'change list', 'change diff'),
     'build': (*WORKER, 'change create'),
     'qa': (*WORKER, 'change create', 'issue list'),
     'review': (*WORKER, 'change ready', 'issue close'),

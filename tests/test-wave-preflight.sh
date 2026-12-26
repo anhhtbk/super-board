@@ -82,7 +82,7 @@ const by = (out, n) => out.cards.find((c) => c.number === n)
     { 3: { verdict: 'proceed', detail: 'ok' }, 4: { verdict: 'proceed', detail: 'ok' } })
   ;(mix.labels.includes('build:#3') && mix.labels.includes('build:#4')) || fail('bug and unlabelled cards build: ' + mix.labels)
   ;/label says "bug"/.test(mix.prompts['classify:#3']) || fail('classifier must keep the bug label')
-  ;(/--add-label/.test(mix.prompts['classify:#4']) && /never qa/.test(mix.prompts['classify:#4']))
+  ;(/issue label 4 --add/.test(mix.prompts['classify:#4']) && /never qa/.test(mix.prompts['classify:#4']))
     || fail('classifier must label a bare card feature or bug, never qa')
 
   // 10 — a stale caller passing the removed qa-only variant is refused, not guessed.

@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import shlex
 import signal
 import subprocess
 import sys
@@ -78,7 +79,7 @@ try:
     skills = resolver.report(root, 'codex', cards, home=os.environ.get('SUPER_BOARD_SKILLS_HOME'),
                              catalog=os.environ.get('SUPER_BOARD_SKILLS_CATALOG'))
 except SystemExit as error:
-    code, detail = error.code, 'required GitHub reads halted while hydrating skills; preserve claims and worktrees'
+    code, detail = error.code, 'required reads halted while hydrating skills; preserve claims and worktrees'
 except (OSError, ValueError, TypeError, KeyError) as error:
     code, detail = 64, 'skills-readiness: ' + str(error)
 else:
@@ -139,11 +140,11 @@ def grade(card):
         return card.get('complexity') if card.get('complexity') in ['low', 'medium', 'high'] else None, False
     if card.get('complexity') in ['low', 'medium', 'high']:
         return card['complexity'], False
-    prompt = (f"Read GitHub issue #{card['number']} (\"{card.get('title', '')}\") - body and all comments - with "
-              f".claude/bin/super-board-github-read.py --kind issue -- issue view {card['number']} --json number,title,body and "
-              f"--kind comments -- api repos/{{owner}}/{{repo}}/issues/{card['number']}/comments --paginate --slurp. "
+    prompt = (f"Read issue #{card['number']} (\"{card.get('title', '')}\") - body and all comments - with "
+              f".claude/bin/super-board-forge.py issue get {card['number']} --fields number,title,body --config {shlex.quote(str(config_path))} and "
+              f"issue comments {card['number']} with the same --config. "
               'Grade complexity (low|medium|high) by the scope of change required. Read only: change no file, '
-              'label, comment or board state. Exit 79 from the read helper means stop and return nothing.\n')
+              'label, comment or board state. Exit 79 means stop and return nothing.\n')
     with tempfile.TemporaryDirectory(prefix='super-board-codex-grade-') as temporary:
         schema_path, output = Path(temporary) / 'schema.json', Path(temporary) / 'grade.json'
         schema_path.write_text(json.dumps(GRADE_SCHEMA))
