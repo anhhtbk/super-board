@@ -11,7 +11,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'fixtures'))
 from fake_glab import change, issue, note, world  # noqa: E402
-from forge_case import GITLAB, ForgeCase  # noqa: E402
+from forge_case import GITLAB, ROOT, ForgeCase  # noqa: E402
 
 SHA, MERGE, SQUASH = 'a' * 40, 'b' * 40, 'c' * 40
 URL, PROJECT = GITLAB['gitlab']['url'], GITLAB['gitlab']['project']
@@ -415,6 +415,271 @@ class Address(GitLabCase):
 
     def test_verbs_that_are_still_to_come(self):
         self.assertExit(66, self.forge('change', 'merge', '6', '--sha', SHA), 'not fully supported yet')
+
+
+COLUMN_LABELS = [f'status::{name}' for name in ('backlog', 'ready', 'building', 'qa', 'review', 'blocked', 'done')]
+
+
+class Writes(GitLabCase):
+    """One issue, #5, and what a write leaves of it."""
+
+    def has(self, *labels, state='opened', faults=(), **more):
+        super().has(labels=[*COLUMN_LABELS, 'bug', 'dropped'], faults=list(faults), issues=[issue(5, 'X', labels=list(labels), state=state, **more)])
+
+    def now(self):
+        return json.loads(self.gitlab_file.read_text())
+
+    def card(self):
+        [found] = self.now()['issues']
+        return found['state'], sorted(found['labels'])
+
+    def bodies(self):
+        """What every write since the last look sent."""
+        return [json.loads(call[-1]['stdin']) for call in self.calls() if '-X' in call or 'mutation(' in call[-1]['stdin']]
+
+    def body(self, text):
+        (self.root / 'b.md').write_text(text, encoding='utf-8')
+        return '--body-file', 'b.md'
+
+
+class Moves(Writes):
+    def test_one_request_swaps_the_column(self):
+        self.has('bug', 'status::ready')
+        self.assertEqual(self.data('card', 'move', '5', 'QA'), {'status': 'QA'})
+        self.assertEqual(self.card(), ('opened', ['bug', 'status::qa']))
+        [sent] = self.bodies()
+        self.assertEqual(sent['add_labels'], 'status::qa')
+        self.assertNotIn('status::qa', sent['remove_labels'].split(','))
+        self.assertNotIn('state_event', sent)
+
+    def test_done_closes_in_the_same_request(self):
+        self.has('status::review')
+        self.assertEqual(self.data('card', 'move', '5', 'Done'), {'status': 'Done'})
+        self.assertEqual(self.card(), ('closed', ['status::done']))
+        self.assertEqual(len(self.bodies()), 1)
+
+    def test_a_closed_card_stays_closed(self):
+        self.has('status::done', state='closed')
+        self.assertExit(64, self.forge('card', 'move', '5', 'Ready'), 'card is Done')
+        self.assertEqual(self.data('card', 'move', '5', 'Done'), {'status': 'Done'})
+        self.has('status::review', faults=[{'match': 'PUT', 'set': {'issue': 5, 'state': 'closed'}}])
+        self.assertEqual(self.data('card', 'move', '5', 'QA'), {'status': 'Done'}, 'closed while it moved')
+        self.assertEqual(self.card()[0], 'closed')
+
+    def test_of_two_moves_at_once_the_later_one_wins(self):
+        events = [[20, 'add', 'status::qa'], [21, 'add', 'status::blocked']]
+        for last, kept, status in ((21, 'status::blocked', 'Blocked'), (19, 'status::qa', 'QA')):
+            events[1][0] = last
+            self.has('status::ready', faults=[{'match': 'PUT', 'times': 1, 'after': True, 'set': {
+                'issue': 5, 'labels': ['status::qa', 'status::blocked'], 'events': events}}])
+            self.assertEqual(self.data('card', 'move', '5', 'QA'), {'status': status})
+            self.assertEqual(self.card(), ('opened', [kept]))
+            self.assertEqual(len(self.bodies()), 2)
+
+    def test_a_move_that_did_nothing_is_not_a_success(self):
+        self.has('status::ready', faults=[{'match': 'PUT', 'after': True, 'set': {'issue': 5, 'labels': ['bug']}}])
+        self.assertExit(69, self.forge('card', 'move', '5', 'QA'))
+
+    def test_what_is_not_there_is_3(self):
+        self.has('bug')
+        self.assertExit(3, self.forge('card', 'move', '5', 'QA'), 'not on the board')
+        self.assertExit(3, self.forge('card', 'move', '5', 'Nowhere'))
+        self.assertExit(3, self.forge('card', 'move', '6', 'QA'))
+        self.assertExit(3, self.forge('card', 'add', '6'))
+        self.assertEqual(self.bodies(), [])
+
+    def test_adding_a_card_twice_does_not_move_it(self):
+        self.has('bug')
+        self.assertEqual(self.data('card', 'add', '5'), {'id': None})
+        self.assertEqual(self.card()[1], ['bug', 'status::backlog'])
+        self.has('status::qa')
+        self.calls()
+        self.assertEqual(self.data('card', 'add', '5'), {'id': None})
+        self.assertEqual((self.card()[1], self.bodies()), (['status::qa'], []))
+
+
+class IssueWrites(Writes):
+    def test_a_mistyped_label_is_3_and_not_created(self):
+        self.has()
+        for command in (('issue', 'create', '--title', 'T', *self.body('x'), '--label', 'bgu'), ('issue', 'label', '5', '--add', 'Bug'), ('issue', 'label', '5', '--remove', 'bgu')):
+            self.assertExit(3, self.forge(*command), 'label ensure')
+        self.assertEqual(self.bodies(), [])
+
+    def test_columns_are_not_labels(self):
+        self.has('status::qa')
+        for command in (('issue', 'create', '--title', 'T', *self.body('x'), '--label', 'status::qa'), ('issue', 'label', '5', '--add', 'status::done'),
+                        ('issue', 'label', '5', '--remove', 'status::qa'), ('label', 'ensure', 'status::new', '--color', 'D93F0B')):
+            self.assertExit(64, self.forge(*command), 'column')
+        self.assertEqual(self.bodies(), [])
+
+    def test_a_label_change_gitlab_did_not_make(self):
+        self.has(faults=[{'match': 'PUT', 'status': 200, 'body': {'labels': []}}])
+        self.assertExit(69, self.forge('issue', 'label', '5', '--add', 'bug'))
+
+    def test_dropped(self):
+        self.has('status::ready')
+        self.assertExit(0, self.forge('issue', 'close', '5', '--dropped'))
+        self.assertEqual(self.card(), ('closed', ['dropped', 'status::ready']))
+        self.assertEqual(self.data('issue', 'get', '5', '--fields', 'stateReason'), {'stateReason': 'NOT_PLANNED'})
+        self.assertExit(0, self.forge('issue', 'close', '5'))
+        self.assertEqual(self.card(), ('closed', ['status::ready']))
+
+    def test_no_text_is_a_command_to_gitlab(self):
+        text = '/close\nsee /merge\r\n/label ~x\n\n/ alone, //twice'
+        safe = ' /close\nsee /merge\r\n /label ~x\n\n/ alone, //twice'
+        self.has(notes=[note(1, 'old', 'robot')])
+        (self.root / 'b.md').write_bytes(text.encode())
+        for command, name in ((('issue', 'create', '--title', '/close'), 'description'), (('issue', 'edit', '5'), 'description'),
+                              (('issue', 'comment', '5'), 'body'), (('issue', 'comment', '5', '--edit', '1'), 'body')):
+            self.assertExit(0, self.forge(*command, '--body-file', 'b.md'))
+            self.assertEqual(self.bodies()[0][name].replace('\r\n', '\n'), safe.replace('\r\n', '\n'))
+        self.assertExit(0, self.forge('issue', 'comment', '5', '--body', '/close'))
+        self.assertEqual(self.bodies(), [{'body': ' /close'}])
+
+    def test_called_wrongly(self):
+        self.has()
+        self.assertExit(64, self.forge('issue', 'edit', '5'))
+        self.assertExit(64, self.forge('issue', 'edit', '5', '--body-file', 'none.md'))
+        self.assertExit(69, self.forge('issue', 'edit', '5', '--title', ' '), "can't be blank")
+        self.assertExit(3, self.forge('issue', 'comment', '5', '--body', 'x', '--edit', '99'))
+        self.assertFalse(self.halt.exists())
+
+    def test_ensuring_a_label(self):
+        self.has()
+        self.assertExit(0, self.forge('label', 'ensure', 'bug', '--color', 'D93F0B'))
+        self.assertEqual(self.bodies(), [])
+        self.assertExit(0, self.forge('label', 'ensure', 'priority:high', '--color', 'D93F0B'))
+        self.assertEqual(self.bodies(), [{'name': 'priority:high', 'color': '#D93F0B'}])
+        self.assertIn('priority:high', self.now()['labels'])
+        taken = {'match': 'POST', 'status': 409, 'body': {'message': 'Label already exists'}}
+        self.has(faults=[taken])
+        self.assertExit(69, self.forge('label', 'ensure', 'new', '--color', 'D93F0B'), 'already exists')
+
+
+class Claims(Writes):
+    CLAIM = ('issue', 'claim', '5', '--bot', 'robot')
+
+    def lost(self, faults=(), people=(), writes=(), left=()):
+        self.has(assignees=list(people), faults=faults)
+        self.assertExit(11, self.forge(*self.CLAIM))
+        self.assertEqual([sent['variables']['mode'] for sent in self.bodies()], list(writes))
+        self.assertEqual(self.now()['issues'][0]['assignees'], list(left))
+        self.assertFalse(self.halt.exists())
+
+    def test_won(self):
+        self.has()
+        self.assertExit(0, self.forge('issue', 'claim', '5', '--bot', 'Robot', '--no-read-back'))
+        self.assertEqual(self.now()['issues'][0]['assignees'], ['robot'])
+        self.assertExit(0, self.forge('issue', 'release', '5', '--bot', 'robot'))
+        self.assertEqual(self.now()['issues'][0]['assignees'], [])
+
+    def test_lost_before(self):
+        self.lost(people=['ann'], left=['ann'])
+        self.lost(people=['robot'], left=['robot'])
+
+    def test_lost_during(self):
+        self.lost([{'match': 'APPEND', 'set': {'issue': 5, 'assignees': ['ann']}}], writes=['APPEND'], left=['ann'])
+
+    def test_lost_after(self):
+        self.lost([{'match': 'APPEND', 'after': True, 'set': {'issue': 5, 'assignees': ['robot', 'ann']}}], writes=['APPEND', 'REMOVE'], left=['ann'])
+        self.lost([{'match': 'APPEND', 'after': True, 'set': {'issue': 5, 'assignees': ['ann']}}], writes=['APPEND'], left=['ann'])
+
+    def test_unclear(self):
+        self.lost([{'match': 'APPEND', 'down': True}], writes=['APPEND'])
+        self.lost([{'match': 'APPEND', 'after': True, 'down': True}], writes=['APPEND'], left=['robot'])
+        self.lost([{'match': 'APPEND', 'after': True, 'status': 502}], writes=['APPEND'], left=['robot'])
+
+    def test_a_claim_gitlab_accepts_and_ignores(self):
+        self.has()
+        self.assertExit(11, self.forge('issue', 'claim', '5', '--bot', 'gone'), 'did not stick')
+        self.assertExit(3, self.forge('issue', 'claim', '6', '--bot', 'robot'))
+
+    def test_releasing_takes_nobody_else_off(self):
+        self.has(assignees=['ann'])
+        self.assertExit(0, self.forge('issue', 'release', '5', '--bot', 'robot'))
+        self.assertEqual(self.now()['issues'][0]['assignees'], ['ann'])
+        self.assertExit(3, self.forge('issue', 'release', '6', '--bot', 'robot'))
+
+
+class Outcomes(Writes):
+    """What a write says when GitLab did not simply do it."""
+    COMMENT = ('issue', 'comment', '5', '--body', 'x')
+
+    def limited(self, seconds=30, **more):
+        return {'match': 'POST', 'status': 429, 'headers': {'Retry-After': seconds}, 'body': 'Retry later', **more}
+
+    def test_unclear_is_sent_once_and_a_person_looks(self):
+        for fault in ({'down': True}, {'status': 500}, {'status': 502, 'body': '<html>'}, {'status': 408}, {'status': 201, 'body': ''}, {'status': 201, 'body': '{"id": '}):
+            self.has(faults=[{'match': 'POST', 'after': True, **fault}])
+            self.calls()
+            self.assertExit(79, self.forge(*self.COMMENT), 'outcome unknown')
+            self.assertEqual(len(self.bodies()), 1)
+            self.assertEqual(len(self.now()['issues'][0]['notes']), 1)
+            self.assertExit(79, self.forge('run', 'resume'), 'by hand')
+            self.halt.unlink()
+
+    def test_refused(self):
+        for status, code in ((400, 69), (403, 69), (422, 69), (404, 3), (401, 66)):
+            self.has(faults=[{'match': 'POST', 'status': status}])
+            self.assertExit(code, self.forge(*self.COMMENT))
+            self.assertFalse(self.halt.exists())
+
+    def test_a_rate_limit_wrote_nothing_so_it_is_sent_again_once(self):
+        self.has(faults=[self.limited(times=1)])
+        self.assertExit(0, self.forge(*self.COMMENT), 'waiting 3')
+        self.assertEqual((len(self.bodies()), len(self.now()['issues'][0]['notes'])), (2, 1))
+        self.has(faults=[self.limited()])
+        saved = self.halts(*self.COMMENT, calls=2)
+        self.assertAlmostEqual(saved['retry_at'], time.time() + 30, delta=10)
+        self.has(faults=[self.limited()])
+        self.assertExit(69, self.forge(*self.COMMENT, '--best-effort'))
+        self.assertFalse(self.halt.exists())
+
+    def test_resume_after_a_rate_limit_only_reads(self):
+        self.has(faults=[self.limited(91)])
+        self.assertExit(79, self.forge(*self.COMMENT))
+        self.halt.write_text(json.dumps({**json.loads(self.halt.read_text()), 'retry_at': int(time.time()) - 1}))
+        self.has()
+        self.calls()
+        self.assertExit(0, self.forge('run', 'resume'))
+        self.assertEqual(self.sent(), ['user'])
+
+    def test_a_renamed_project_is_named(self):
+        GitLabCase.has(self, project={'path': 'group/new', 'renamed_from': PROJECT, 'default_branch': 'main'}, issues=[issue(5)])
+        self.assertExit(66, self.forge(*self.COMMENT), 'group/new')
+        self.assertFalse(self.halt.exists())
+
+
+class FileBug(Writes):
+    def test_a_bug_goes_on_the_board_of_the_config(self):
+        """There is no QA board to look up by title, and no column named Bug."""
+        self.has()
+        self.body('## Problem\nIt is broken.')
+        result = self.run_cmd('bash', ROOT / 'scripts/super-qa-file-bug.sh', '--title', 'Broken', '--body-file', 'b.md', '--kind', 'bug',
+                              env={**self.env, 'SUPER_QA_ALLOW_WEAK_BODY': '1'})
+        self.assertExit(0, result)
+        self.assertEqual(result.stdout, '6\n')
+        filed = self.now()['issues'][1]
+        self.assertEqual((filed['title'], [label for label in filed['labels'] if ':' in label and 'status' in label]), ('🐛 [bug] app: Broken', ['status::ready']))
+        self.assertIn('bug', filed['labels'])
+
+
+class Setup(GitLabCase):
+    def test_a_second_run_changes_nothing(self):
+        self.has(labels=['bug'])
+        made = self.data('board', 'setup')
+        self.assertEqual(len(made['created']), 7 + 1 + 1 + 6)
+        self.assertEqual(made['url'], f'{URL}/{PROJECT}/-/boards/1')
+        state = self.gitlab_file.read_text()
+        self.assertEqual(json.loads(state)['boards'], [{'id': 1, 'name': 'super-board', 'lists': COLUMN_LABELS[:-1]}])
+        self.assertEqual(self.data('board', 'inspect', '--columns')['columns'], ['Backlog', 'Ready', 'Building', 'QA', 'Review', 'Blocked', 'Done'])
+        self.assertEqual(self.data('board', 'setup'), {'created': [], 'url': made['url']})
+        self.assertEqual(self.gitlab_file.read_text(), state)
+
+    def test_only_what_is_missing(self):
+        self.has(labels=[*COLUMN_LABELS, 'dropped'], boards=[{'id': 3, 'name': 'mine', 'lists': []}, {'id': 4, 'name': 'super-board', 'lists': COLUMN_LABELS[1:4]}])
+        self.assertEqual(self.data('board', 'setup')['created'], ['list Backlog', 'list Review', 'list Blocked'])
+        self.assertEqual(json.loads(self.gitlab_file.read_text())['boards'][0], {'id': 3, 'name': 'mine', 'lists': []})
 
 
 if __name__ == '__main__':

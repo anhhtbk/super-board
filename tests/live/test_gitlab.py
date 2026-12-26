@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """The GitLab adapter against a real GitLab. By hand only: see README.md."""
+from concurrent.futures import ThreadPoolExecutor
+import json
 from pathlib import Path
 import sys
 import time
 import unittest
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gitlab_case import COLUMNS, URL, LiveCase, api  # noqa: E402
@@ -129,6 +133,102 @@ class ManyAndMoved(LiveCase):
         result = self.forge('card', 'list')
         self.assertExit(66, result)
         self.assertIn(new, result.stderr)
+
+
+class Writes(LiveCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.rival, cls.rival_home, _ = cls.make_bot('rival')
+
+    def issue(self, *labels, **more):
+        return api('POST', f'{self.path}/issues', title='card', labels=','.join(labels), **more)['iid']
+
+    def read(self, number):
+        return api('GET', f'{self.path}/issues/{number}')
+
+    def file(self, text):
+        (self.root / 'b.md').write_text(text)
+        return '--body-file', 'b.md'
+
+    def test_the_life_of_a_card(self):
+        self.data('board', 'setup')
+        self.assertEqual(self.data('board', 'setup')['created'], [])
+        [board] = api('GET', f'{self.path}/boards')
+        self.assertEqual([entry['label']['name'] for entry in board['lists']], [f'status::{name}' for name in COLUMNS[:-1]])
+        self.assertExit(0, self.forge('label', 'ensure', 'bug', '--color', 'D93F0B'))
+        self.assertExit(0, self.forge('label', 'ensure', 'bug', '--color', 'D93F0B'))
+        self.assertExit(3, self.forge('issue', 'create', '--title', 'T', *self.file('x'), '--label', 'bgu'))
+        number = self.data('issue', 'create', '--title', 'T', *self.file('/close\ntext'), '--label', 'bug')['number']
+        self.assertEqual((self.read(number)['state'], self.read(number)['author']['username']), ('opened', self.bot))
+        self.assertIn('/close', self.read(number)['description'])
+        self.assertExit(3, self.forge('card', 'move', number, 'QA'))
+        self.assertEqual(self.data('card', 'add', number), {'id': None})
+        self.assertEqual(self.data('card', 'move', number, 'QA'), {'status': 'QA'})
+        self.assertExit(0, self.forge('issue', 'label', number, '--remove', 'bug'))
+        self.assertEqual(self.read(number)['labels'], ['status::qa'])
+        made = self.data('issue', 'comment', number, *self.file('/close\n/label ~bug'))
+        self.assertEqual(self.data('issue', 'comment', number, *self.file('/close'), '--edit', made['url']), made)
+        self.assertExit(0, self.forge('issue', 'comment', number, '--body', '/close'))
+        self.assertExit(0, self.forge('issue', 'edit', number, '--title', 'U', *self.file('/close')))
+        self.assertEqual((self.read(number)['state'], self.read(number)['title']), ('opened', 'U'))
+        self.assertExit(69, self.forge('issue', 'edit', number, '--title', ' '))
+        self.assertExit(3, self.forge('issue', 'comment', 9999, '--body', 'x'))
+        self.assertEqual(self.data('card', 'move', number, 'Done'), {'status': 'Done'})
+        self.assertExit(64, self.forge('card', 'move', number, 'Ready'))
+        self.assertExit(0, self.forge('issue', 'close', number, '--dropped'))
+        self.assertEqual(self.data('issue', 'get', number, '--fields', 'state,stateReason'), {'state': 'CLOSED', 'stateReason': 'NOT_PLANNED'})
+        self.assertFalse(self.halt.exists())
+
+    def test_a_claim_race_never_has_two_winners(self):
+        won = []
+        for turn in range(20):
+            number = self.issue('status::ready')
+            with ThreadPoolExecutor(2) as pool:
+                runs = []
+                for name, home in ((self.bot, self.home), (self.rival, self.rival_home)):
+                    runs.append(pool.submit(self.forge, 'issue', 'claim', number, '--bot', name, home=home))
+                    time.sleep(turn % 5 * 0.04)  # at the very same moment both give way
+            codes = [run.result().returncode for run in runs]
+            self.assertLessEqual(set(codes), {0, 11}, [run.result().stderr for run in runs])
+            self.assertLessEqual(codes.count(0), 1)
+            if 0 in codes:
+                winner, loser = (self.bot, self.rival) if codes[0] == 0 else (self.rival, self.bot)
+                self.assertEqual([user['username'] for user in self.read(number)['assignees']], [winner])
+                self.assertExit(0, self.forge('issue', 'release', number, '--bot', loser))
+                self.assertEqual([user['username'] for user in self.read(number)['assignees']], [winner])
+            won.append(codes.count(0))
+        self.assertIn(1, won)
+        print(f'claims: {sum(won)} of {len(won)} races had one winner, none had two')
+
+    def test_a_race_of_moves_ends_in_one_column(self):
+        for _ in range(10):
+            number = self.issue('status::ready')
+            with ThreadPoolExecutor(2) as pool:
+                runs = [pool.submit(self.forge, 'card', 'move', number, column, home=home) for column, home in (('QA', self.home), ('Blocked', self.rival_home))]
+            for run in runs:
+                self.assertExit(0, run.result())
+            self.assertEqual(len([label for label in self.read(number)['labels'] if label.startswith('status::')]), 1)
+
+
+class Limits(LiveCase):
+    def test_creating_too_many_issues(self):
+        """GitLab counts the calls, so an issue without a title uses the limit up and creates nothing."""
+        def create(_):
+            request = Request(f'{URL}/api/v4/{self.path}/issues', json.dumps({'title': ''}).encode(), {'PRIVATE-TOKEN': self.token, 'Content-Type': 'application/json'})
+            try:
+                urlopen(request)
+            except HTTPError as error:
+                with error:
+                    return error.code
+        with ThreadPoolExecutor(20) as pool:
+            codes = list(pool.map(create, range(320)))
+        self.assertEqual(set(codes), {400, 429}, 'is the limit for creating issues still 300 a minute?')
+        (self.root / 'b.md').write_text('x')
+        result = self.forge('issue', 'create', '--title', 'late', '--body-file', 'b.md')
+        self.assertExit(0, result)
+        self.assertIn('[forge] rate limit', result.stderr)
+        self.assertEqual([issue['title'] for issue in api('GET', f'{self.path}/issues')], ['late'])
 
 
 if __name__ == '__main__':

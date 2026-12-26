@@ -313,6 +313,9 @@ class Adapter:
         ids = self.column_ids()
         return {'columns': list(ids['options']), 'ids': ids}
 
+    def board_setup(self, args):
+        self.fail(self.forge.USAGE, 'board setup is for GitLab; on GitHub super-board-setup.py checks the board')
+
     def board_titled(self, title, owner):
         for project in self.read(['project', 'list', '--owner', owner, '--format', 'json'], 'projects')[1]['projects']:
             if (project.get('title') or '').lower() == title.lower():

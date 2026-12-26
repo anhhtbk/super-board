@@ -22,7 +22,9 @@ from urllib.parse import quote, urlencode, urlsplit
 # The columns in board order. The labels are fixed: docs/adr/0002.
 COLUMNS = {'status::backlog': 'Backlog', 'status::ready': 'Ready', 'status::building': 'Building', 'status::qa': 'QA',
            'status::review': 'Review', 'status::blocked': 'Blocked', 'status::done': 'Done'}
+COLORS = ('#6B7280', '#428BCA', '#ED9121', '#8E44AD', '#0E7490', '#C0392B', '#2E7D32')
 DROPPED = 'dropped'
+BOARD = 'super-board'
 PAGE = 100
 # A host may cut a command off after two minutes, so a longer wait is a halt.
 LONGEST_WAIT = 90
@@ -56,6 +58,10 @@ HISTORY_QUERY = '''query($project:ID!,$since:Time!,$first:Int!,$after:String){pr
       notes(filter:ONLY_COMMENTS,first:100){pageInfo{hasNextPage} nodes{body resolvable resolved author{username bot}
         discussion{id} position{newPath oldPath}}}}}}}'''
 
+# APPEND leaves an assignee who is already there; PUT assignee_ids would replace them.
+ASSIGN = '''mutation($project:ID!,$iid:String!,$names:[String!]!,$mode:MutationOperationMode!){
+  issueSetAssignees(input:{projectPath:$project,iid:$iid,assigneeUsernames:$names,operationMode:$mode}){errors}}'''
+
 BOTS_QUERY = 'query($ids:[ID!]){users(ids:$ids,first:100){nodes{id bot}}}'
 
 
@@ -69,6 +75,10 @@ class Problem(Exception):
 
 class Missing(Exception):
     """GitLab answered, and the thing asked for is not there."""
+
+
+class Unclear(Exception):
+    """A write that may or may not have been done."""
 
 
 class Answer:
@@ -105,6 +115,11 @@ class Answer:
         if self.status == 429 or named:
             return self.headers.get('ratelimit-name') or (named[1] if named else 'unnamed'), seconds(self.headers.get('retry-after'))
         return None
+
+    def passing(self):
+        """Did GitLab fail, rather than refuse?"""
+        return self.status in (0, 408) or self.status >= 500 or any(
+            re.search(r'internal server error|time(?:d )?out|try again', str(error.get('message')), re.I) for error in self.errors())
 
     def said(self):
         value = self.json()
@@ -249,7 +264,7 @@ class Adapter:
         if answer.status == 404 and 'Project Not Found' not in answer.text:
             raise Missing(answer.said())
         if answer.status != 200:
-            raise Problem(answer.said(), final=400 <= answer.status < 500 and answer.status != 408)
+            raise Problem(answer.said(), final=not answer.passing())
         return answer, answer.headers
 
     def one(self, path, kind=dict, **query):
@@ -279,8 +294,7 @@ class Adapter:
         answer = self.ask(['graphql'], {'query': query, 'variables': variables})
         value = answer.json()
         if answer.status != 200 or answer.errors() or not isinstance(value, dict) or not isinstance(value.get('data'), dict):
-            passing = re.search(r'internal server error|time(?:d )?out|try again', answer.said(), re.I)
-            raise Problem(answer.said(), final=400 <= answer.status < 500 or bool(answer.errors()) and not passing)
+            raise Problem(answer.said(), final=not answer.passing() and (answer.status != 200 or bool(answer.errors())))
         return value['data']
 
     def project(self, query, **variables):
@@ -344,6 +358,64 @@ class Adapter:
             self.halt(str(problem) if problem.limit else f'GitLab read failed: {problem}; stopped after {problem.attempts} failed '
                       f'attempt{"s" if problem.attempts > 1 else ""}', problem.attempts,
                       {'read': name, 'arguments': arguments, 'repo': self.board.repo()}, **problem.limit)
+
+    # ── writing ─────────────────────────────────────────────────────────
+    def deliver(self, arguments, data):
+        """One write: what GitLab answered once it took it. A refusal ends here; anything else is Unclear."""
+        self.check()
+        try:
+            answer = self.ask(arguments, data)
+        except Problem as problem:
+            if self.board.best_effort:
+                self.fail(self.forge.REFUSED, str(problem))
+            # Nothing was written, so resuming only has to see that GitLab answers again.
+            self.halt(str(problem), 1, {'read': 'user', 'arguments': [], 'repo': self.board.repo()}, **problem.limit)
+        if answer.passing():
+            raise Unclear(answer.said())
+        if answer.status == 401:
+            self.fail(self.forge.CONFIG, f'{self.url} does not accept this login: {answer.said()}')
+        if answer.status == 405 or 'Project Not Found' in answer.text:
+            self.read('project')  # names the new path of a renamed project
+        if answer.status == 404 or any('does not exist' in str(error.get('message')) for error in answer.errors()):
+            self.fail(self.forge.NOT_FOUND, answer.said())
+        if answer.status >= 300 or answer.errors():
+            self.fail(self.forge.REFUSED, answer.said())
+        value = answer.json()
+        if not isinstance(value, dict):
+            raise Unclear('the answer is not the JSON it should be')
+        return value
+
+    def write(self, method, path, data, unknown):
+        """A write that is never sent twice: when its outcome is unknown, the run ends."""
+        try:
+            return self.deliver(['-X', method, path], data)
+        except Unclear as problem:
+            self.unclear(problem, unknown)
+
+    def unclear(self, problem, unknown):
+        if self.board.best_effort:
+            self.fail(self.forge.REFUSED, str(problem))
+        self.halt(f'{unknown}: {problem}')
+
+    def assign(self, number, name, mode):
+        """APPEND or REMOVE one person, and nobody else."""
+        value = self.deliver(['graphql'], {'query': ASSIGN, 'variables': {
+            'project': self.board.repo(), 'iid': str(number), 'names': [name], 'mode': mode}})
+        errors = ((value.get('data') or {}).get('issueSetAssignees') or {}).get('errors')
+        if errors:
+            self.fail(self.forge.REFUSED, '; '.join(map(str, errors)))
+
+    def text_of(self, path):
+        try:
+            return Path(path).read_text(encoding='utf-8')
+        except (OSError, ValueError) as error:
+            self.fail(self.forge.USAGE, f'cannot read --body-file: {error}')
+
+    @staticmethod
+    def plain(text):
+        """GitLab runs a line that starts with /merge, /close or the like, in every text it is sent.
+        One space in front makes it text again."""
+        return re.sub(r'(^|[\r\n])/(?=\w)', r'\1 /', text)
 
     # ── the halt file ───────────────────────────────────────────────────
     def halted(self):
@@ -455,13 +527,13 @@ class Adapter:
         if status == 'closed':
             return 'Done'
         if len(found) > 1:
-            found = [self.added_last(number, found)]
+            found = [self.read_added_last(number, found)]
         if found == ['status::done']:
             print(f'[forge] warning: #{number} is open but has the label status::done; it counts as Backlog', file=sys.stderr)
             return 'Backlog'
         return COLUMNS[found[0]]
 
-    def added_last(self, number, labels):
+    def read_added_last(self, number, labels):
         """By event id: created_at was seen out of order."""
         events = self.many(f'{self.path()}/issues/{number}/resource_label_events')
         added = [(event['id'], event['label']['name']) for event in events if event['action'] == 'add' and event['label'] and event['label']['name'] in labels]
@@ -485,6 +557,50 @@ class Adapter:
         issue = self.one(f'{self.path()}/issues/{number}')
         return self.column(number, issue['state'], issue['labels'])
 
+    def read_labels_of(self, number):
+        """(open or closed, the labels it has, its column) of an issue."""
+        issue = self.one(f'{self.path()}/issues/{number}')
+        return issue['state'], issue['labels'], self.column(number, issue['state'], issue['labels'])
+
+    def card_add(self, args):
+        if not self.read('labels_of', args.number)[2]:
+            self.place_card(args.number, 'Backlog', self.read('columns'))
+        return {'id': None}
+
+    def card_move(self, args):
+        if len(args.columns) != 1 and not args.id:
+            self.fail(self.forge.USAGE, 'card move takes one column, or several with --id')
+        has = self.read('columns')
+        column = next((name for name in args.columns if name in has), None)
+        if column is None:
+            self.fail(self.forge.NOT_FOUND, f'this board has no column named {" or ".join(args.columns)}')
+        status, _, now = self.read('labels_of', args.number)
+        if not now:
+            self.fail(self.forge.NOT_FOUND, f'#{args.number} is not on the board')
+        if status == 'closed' and column != 'Done':
+            self.fail(self.forge.USAGE, f'card is Done: #{args.number} is closed and does not go to {column}')
+        return {'status': self.place_card(args.number, column, has)}
+
+    def place_card(self, number, column, has):
+        """Give an issue one column label. Returns the column it is in at the end: of two moves at once, the later."""
+        if column not in has:
+            self.fail(self.forge.NOT_FOUND, f'this board has no column named {column}')
+        path, label = f'{self.path()}/issues/{number}', next(label for label, name in COLUMNS.items() if name == column)
+        unknown = f'Column move outcome unknown for issue #{number}; reconcile before retrying'
+        # The new label must not be among the removed ones: GitLab would take it off again.
+        data = {'add_labels': label, 'remove_labels': ','.join(other for other in COLUMNS if other != label)}
+        self.write('PUT', path, {**data, **({'state_event': 'close'} if column == 'Done' else {})}, unknown)
+        for _ in range(3):
+            _, labels, now = self.read('labels_of', number)
+            found = [other for other in COLUMNS if other in labels]
+            if len(found) == 1:
+                return now
+            if not found:
+                break
+            newest = self.read('added_last', number, found)
+            self.write('PUT', path, {'remove_labels': ','.join(other for other in found if other != newest)}, unknown)
+        self.fail(self.forge.REFUSED, f'GitLab did not keep one column label on #{number}')
+
     def card_status(self, args):
         status = self.read('card', args.number)
         if not status:
@@ -500,6 +616,31 @@ class Adapter:
             return {'columns': self.read('columns'), 'ids': None}
         # The board is the project itself: it has no id and no title of its own.
         return {'project': None} if args.title else {'id': None}
+
+    def board_setup(self, args):
+        """Labels first, then the board that shows them. What is there stays as it is."""
+        made, labels = [], {label['name']: label['id'] for label in self.read('labels')}
+        for name, color in {**dict(zip(COLUMNS, COLORS)), DROPPED: '#868686'}.items():
+            if name not in labels:
+                labels[name] = self.write('POST', f'{self.path()}/labels', {'name': name, 'color': color}, f'Label outcome unknown for {name}; inspect before retrying')['id']
+                made.append(f'label {name}')
+        unknown = f'Outcome unknown for the issue board {BOARD}; inspect before retrying'
+        board = next((board for board in self.read('boards') if board['name'] == BOARD), None)
+        if not board:
+            board = self.write('POST', f'{self.path()}/boards', {'name': BOARD}, unknown)
+            made.append(f'board {BOARD}')
+        shown = {(entry.get('label') or {}).get('name') for entry in board.get('lists') or []}
+        for name in list(COLUMNS)[:-1]:  # GitLab's own Closed list is Done
+            if name not in shown:
+                self.write('POST', f'{self.path()}/boards/{board["id"]}/lists', {'label_id': labels[name]}, unknown)
+                made.append(f'list {COLUMNS[name]}')
+        return {'created': made, 'url': f'{self.url}/{self.board.repo()}/-/boards/{board["id"]}'}
+
+    def read_boards(self):
+        return self.many(f'{self.path()}/boards')
+
+    def read_labels(self):
+        return self.many(f'{self.path()}/labels')
 
     # ── issues ──────────────────────────────────────────────────────────
     def notes_of(self, noun, number):
@@ -553,6 +694,99 @@ class Adapter:
 
     def issue_comments(self, args):
         return self.read('issue_comments', args.number)
+
+    def routing(self, labels):
+        """Labels a caller may set, and that exist: GitLab would create a mistyped one without a word."""
+        if columns := [label for label in labels if label in COLUMNS]:
+            self.fail(self.forge.USAGE, f'{", ".join(columns)} is a column: use card move')
+        if labels and (missing := set(labels) - {label['name'] for label in self.read('labels')}):
+            self.fail(self.forge.NOT_FOUND, f'no label named {", ".join(sorted(missing))}; create it with label ensure')
+        return ','.join(labels)
+
+    def issue_create(self, args):
+        data = {'title': args.title, 'description': self.plain(self.text_of(args.body_file)), 'labels': self.routing(args.label)}
+        made = self.write('POST', f'{self.path()}/issues', data, f'Issue creation outcome unknown for "{args.title}"; look for it before retrying')
+        return {'number': made['iid'], 'url': made['web_url']}
+
+    def comment(self, noun, args, unknown):
+        text = self.plain(args.body if args.body is not None else self.text_of(args.body_file))
+        path = f'{self.path()}/{noun}/{args.number}/notes'
+        made = self.write('PUT', f'{path}/{args.edit}', {'body': text}, unknown) if args.edit else self.write('POST', path, {'body': text}, unknown)
+        if args.body is not None and not args.edit:
+            return None
+        return {'id': made['id'], 'url': f'{self.url}/{self.board.repo()}/-/{noun}/{args.number}#note_{made["id"]}'}
+
+    def issue_comment(self, args):
+        return self.comment('issues', args, f'Comment outcome unknown for #{args.number}; inspect before retrying')
+
+    def edit_issue(self, number, data, what):
+        return self.write('PUT', f'{self.path()}/issues/{number}', data, f'{what} outcome unknown for issue #{number}; reconcile before retrying')
+
+    def issue_edit(self, args):
+        data = {**({'title': args.title} if args.title else {}), **({'description': self.plain(self.text_of(args.body_file))} if args.body_file else {})}
+        if not data:
+            self.fail(self.forge.USAGE, 'issue edit needs --title or --body-file')
+        self.edit_issue(args.number, data, 'Edit')
+
+    def issue_close(self, args):
+        """GitLab has no reason for closing: the label says it was dropped."""
+        if args.dropped:
+            self.routing([DROPPED])
+        self.edit_issue(args.number, {'state_event': 'close', 'add_labels' if args.dropped else 'remove_labels': DROPPED}, 'Close')
+
+    def issue_label(self, args):
+        if not args.add and not args.remove:
+            self.fail(self.forge.USAGE, 'issue label needs --add or --remove')
+        self.routing([*args.add, *args.remove])
+        has = self.edit_issue(args.number, {'add_labels': ','.join(args.add), 'remove_labels': ','.join(args.remove)}, 'Label')['labels']
+        if set(args.add) - set(has) or set(args.remove) & set(has):
+            self.fail(self.forge.REFUSED, f'GitLab answered yes, but #{args.number} now has the labels {", ".join(has) or "(none)"}')
+
+    def read_assignees(self, number):
+        return [user['username'] for user in self.one(f'{self.path()}/issues/{number}')['assignees']]
+
+    def issue_claim(self, args):
+        """--no-read-back is not taken up: GitLab also says yes to a claim that did nothing."""
+        bot = self.board.bot(args.bot)
+        if not bot:
+            return
+        if there := self.read('assignees', args.number):
+            self.fail(self.forge.CLAIM_LOST, f'#{args.number} is already assigned to {", ".join(there)}')
+        try:
+            self.assign(args.number, bot, 'APPEND')
+        except Unclear as problem:
+            # A lost claim, not a halt; the assignee stays, as it may be the winner's.
+            self.fail(self.forge.CLAIM_LOST, f'claim on #{args.number} is unclear: {problem}')
+        now = self.read('assignees', args.number)
+        others = [name for name in now if name.lower() != bot.lower()]
+        if now and not others:
+            return
+        if len(others) < len(now):
+            self.issue_release(args)
+        self.fail(self.forge.CLAIM_LOST, f'claim on #{args.number} lost to {", ".join(others) or "nobody: the claim did not stick"}')
+
+    def issue_release(self, args):
+        bot = self.board.bot(args.bot)
+        if not bot:
+            return
+        try:
+            self.assign(args.number, bot, 'REMOVE')
+        except Unclear as problem:
+            self.unclear(problem, f'Release outcome unknown for issue #{args.number}; reconcile before retrying')
+
+    def label_ensure(self, args):
+        if args.name.lower().startswith('status::'):
+            self.fail(self.forge.USAGE, f'{args.name} names a column: only board setup creates those')
+        def exists():
+            return args.name in {label['name'] for label in self.read('labels')}
+        if exists():
+            return
+        try:
+            self.write('POST', f'{self.path()}/labels', {'name': args.name, 'color': f'#{args.color.lstrip("#")}'},
+                       f'Label outcome unknown for {args.name}; inspect before retrying')
+        except self.forge.ForgeError as error:
+            if error.code != self.forge.REFUSED or self.board.best_effort or not exists():  # another agent may have made it first
+                raise
 
     # ── changes ─────────────────────────────────────────────────────────
     def as_change(self, change):

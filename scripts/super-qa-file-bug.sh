@@ -253,11 +253,14 @@ ISSUE_N=$(echo "$ISSUE" | jq -r .number)
 # Past this point the issue exists, so the number goes to stdout no matter what:
 # exit 71 tells the caller "filed, needs a manual move" rather than losing it.
 #
-# The QA board is found by title, so it is not the one the config names.
+# The QA board is found by title, so it is not the one the config names. A forge
+# without board titles answers null: there the config's own board takes the card.
 echo "$QA_BOARD" > "$BOARD_TMP"
+BOARD_CONFIG=(--config "$BOARD_TMP")
+[ "$(echo "$QA_BOARD" | jq -r .project)" != null ] || BOARD_CONFIG=()
 promote() {
   local item_id column rc=0
-  item_id=$(forge card add "$ISSUE_N" --url "$(echo "$ISSUE" | jq -r .url)" --config "$BOARD_TMP" | jq -r .id) || return $?
+  item_id=$(forge card add "$ISSUE_N" --url "$(echo "$ISSUE" | jq -r .url)" ${BOARD_CONFIG[@]+"${BOARD_CONFIG[@]}"} | jq -r .id) || return $?
   # The requested name first, then the conventional aliases. A QA bug arrives
   # WITH a repro and evidence, so Ready is an honest fallback for it — unlike a
   # reviewer-filed refactor, which has neither and must wait for lint.
@@ -265,7 +268,7 @@ promote() {
   # Without this, a board whose columns do not include `Bug` lost every finding
   # to exit 71. Observed on a real board on 2026-08-20, whose Status options are
   # Todo/Ready/Building/QA/Review/Done/Blocked — no `Bug` among them.
-  column=$(forge card move "$ISSUE_N" "$TARGET_COLUMN" Bug Ready Todo Backlog Triage --id "$item_id" --config "$BOARD_TMP" | jq -r .status) || rc=$?
+  column=$(forge card move "$ISSUE_N" "$TARGET_COLUMN" Bug Ready Todo Backlog Triage --id "$item_id" ${BOARD_CONFIG[@]+"${BOARD_CONFIG[@]}"} | jq -r .status) || rc=$?
   if [ "$rc" -eq 3 ]; then
     echo "warn: no '${TARGET_COLUMN}' column and no alias (Bug, Ready, Todo, Backlog, Triage) on the Status field" >&2
   elif [ "$rc" -eq 0 ] && [ "$column" != "$TARGET_COLUMN" ]; then

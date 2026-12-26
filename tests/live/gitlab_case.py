@@ -43,23 +43,28 @@ class LiveCase(unittest.TestCase):
         cls.name = cls.project['path_with_namespace']
         for column in COLUMNS:
             api('POST', f'{cls.path}/labels', name=f'status::{column}', color='#428BCA')
-        bot = api('POST', f'{cls.path}/access_tokens', name='robot', scopes=['api'], access_level=30, expires_at=(date.today() + timedelta(days=2)).isoformat())
         temp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(temp.cleanup)
-        cls.home, cls.root = Path(temp.name) / 'home', Path(temp.name) / 'repo'
+        cls.temp, cls.root = Path(temp.name), Path(temp.name) / 'repo'
         cls.root.mkdir()
         subprocess.run(['git', 'init', '-q', '-b', 'main'], cwd=cls.root, check=True)
-        token = cls.home / '.config/super-board' / (quote(f'{URL.split("://")[1]}/{cls.name}', safe='') + '.token')
-        token.parent.mkdir(parents=True)
-        token.touch(mode=0o600)
-        token.write_text(bot['token'])
+        cls.bot, cls.home, cls.token = cls.make_bot('robot')
         cls.config = cls.root / '.claude/super-board/configs/live.json'
         cls.config.parent.mkdir(parents=True)
-        cls.bot = api('GET', f'users/{bot["user_id"]}')['username']
         cls.config.write_text(json.dumps({'forge': 'gitlab', 'gitlab': {'url': URL, 'project': cls.name}, 'notifications': {'bot_identity': cls.bot}}))
         cls.halt = Path(temp.name) / 'halt.json'
         cls.env = {**{name: value for name, value in os.environ.items() if not name.startswith(('SB_', 'GITLAB_', 'GLAB_'))},
                    'HOME': str(cls.home), 'SB_GITHUB_HALT_FILE': str(cls.halt), 'PYTHONDONTWRITEBYTECODE': '1'}
+
+    @classmethod
+    def make_bot(cls, name):
+        """(its username, a home folder that holds its token, the token)."""
+        bot = api('POST', f'{cls.path}/access_tokens', name=name, scopes=['api'], access_level=30, expires_at=(date.today() + timedelta(days=2)).isoformat())
+        path = cls.temp / name / '.config/super-board' / (quote(f'{URL.split("://")[1]}/{cls.name}', safe='') + '.token')
+        path.parent.mkdir(parents=True)
+        path.touch(mode=0o600)
+        path.write_text(bot['token'])
+        return api('GET', f'users/{bot["user_id"]}')['username'], cls.temp / name, bot['token']
 
     @classmethod
     def delete_project(cls):
@@ -69,8 +74,9 @@ class LiveCase(unittest.TestCase):
         marked = api('GET', cls.path)['path_with_namespace']
         api('DELETE', f'{cls.path}?permanently_remove=true&full_path={quote(marked, safe="")}')
 
-    def forge(self, *args):
-        return subprocess.run([sys.executable, ROOT / 'scripts/super-board-forge.py', *map(str, args)], capture_output=True, text=True, cwd=self.root, env=self.env)
+    def forge(self, *args, home=None):
+        env = {**self.env, 'HOME': str(home)} if home else self.env
+        return subprocess.run([sys.executable, ROOT / 'scripts/super-board-forge.py', *map(str, args)], capture_output=True, text=True, cwd=self.root, env=env)
 
     def data(self, *args):
         result = self.forge(*args)

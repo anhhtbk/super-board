@@ -13,6 +13,7 @@ Verbs
   board inspect --id          the board's own id
   board inspect --title <t>   the board with this title, for a --config of its own; null on a
                               forge without board titles. --owner <o>: whose boards to search
+  board setup                 GitLab: create the column labels and the issue board. Safe to repeat
   card list                   every card with its column; --item-list: see below
   card status <n>             the column of one card; 3 when it is not on the board
   card add <n>                put an issue on the board; prints the card's id. --url: the issue's
@@ -342,6 +343,7 @@ LANES = {
 # verb: (object whose fields it returns or None, takes --best-effort, arguments)
 VERBS = {
     'board inspect': (None, True, [(('--columns',), {'action': 'store_true'}), (('--id',), {'action': 'store_true'}), (('--title',), {}), (('--owner',), {})]),
+    'board setup': (None, False, []),
     'card list': ('card', True, [(('--item-list',), {'action': 'store_true'})]),
     'card status': (None, True, [NUMBER]),
     'card add': (None, True, [NUMBER, (('--url',), {})]),

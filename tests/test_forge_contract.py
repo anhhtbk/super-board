@@ -121,6 +121,10 @@ class GitHubWorld:
     def assigned(self, *people):
         self.writes({'match': ['--json assignees'], 'out': {'assignees': [{'login': name} for name in people]}})
 
+    def written(self):
+        """The calls since the last look; GitLab reads before it writes, and those do not count."""
+        return self.case.calls()
+
     def claims(self):
         """The claims taken (+) and given back (-) since the last look."""
         flags = {'--add-assignee': '+', '--remove-assignee': '-'}
@@ -134,7 +138,6 @@ class GitHubWorld:
 
 
 class GitLabWorld:
-    """Reads only, for now: the write verbs come with their own part of the contract."""
     raw, notes, config, ref = 'https://gitlab.example.com/group/team/app/-/raw', 'gitlab.md', GITLAB, '!12'
     card_id = column_ids = outdated = reviews = None
     note_url = 'https://gitlab.example.com/group/team/app/-/merge_requests/12#note_8'
@@ -161,6 +164,24 @@ class GitLabWorld:
     def merged(self):
         self.change(state='merged', merged_at='2026-10-02T00:00:00.000Z')
 
+    def writes(self, **more):
+        self.healthy(labels=['bug', 'a', 'b', 'dropped', 'status::backlog', 'status::ready'],
+                     issues=[gitlab.issue(number, description='') for number in (5, 12, 76)], **more)
+
+    def writes_are_lost(self):
+        self.writes(faults=[{'writes': True, 'down': True}])
+
+    def assigned(self, *people):
+        """Who is assigned once GitLab has taken the claim."""
+        self.writes(faults=[{'match': '"mode": "APPEND"', 'after': True, 'set': {'issue': 5, 'assignees': people}}])
+
+    def written(self):
+        return [call for call in self.case.calls() if '-X' in call or 'mutation(' in call[-1]['stdin']]
+
+    def claims(self):
+        sent = [json.loads(call[-1]['stdin'])['variables'] for call in self.written()]
+        return [{'APPEND': '+', 'REMOVE': '-'}[given['mode']] + ','.join(given['names']) for given in sent]
+
     def logged_in(self, login):
         self.healthy(me=login)
 
@@ -178,6 +199,7 @@ class Reads:
         super().setUp()
         self.world = self.World(self)
         self.cfg = self.config('board', **self.world.config)
+        (self.root / 'b.md').write_text('hi', encoding='utf-8')
 
     def test_repo_fields(self):
         self.world.healthy()
@@ -346,7 +368,6 @@ class CardWrites:
 
     def test_a_comment_on_an_issue_can_be_edited_later(self):
         self.world.writes()
-        (self.root / 'b.md').write_text('hi', encoding='utf-8')
         made = self.data('issue', 'comment', '12', '--body-file', 'b.md')
         self.assertEqual(set(made), {'id', 'url'})
         for name in (str(made['id']), made['url']):
@@ -365,14 +386,14 @@ class CardWrites:
                 self.halt.unlink(missing_ok=True)
                 self.world.writes_are_lost()
                 self.assertExit(79, self.forge(*command))
-                self.assertEqual(len(self.calls()), 1)
+                self.assertEqual(len(self.world.written()), 1)
                 self.assertExit(79, self.forge(*command))
                 self.assertEqual(self.calls(), [], 'a halted run writes nothing')
 
     def test_a_best_effort_write_works_while_halted_and_never_halts(self):
         self.world.writes_are_lost()
         self.assertExit(69, self.forge('issue', 'release', '5', '--bot', 'robot', '--best-effort'))
-        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual(len(self.world.written()), 1)
         self.assertFalse(self.halt.exists())
         self.forge('run', 'halt', 'x')
         self.world.writes()
@@ -401,6 +422,7 @@ class CardWrites:
 
     def test_the_bot_comes_from_the_config(self):
         self.config('board', **self.world.config, notifications={'bot_identity': 'robot'})
+        self.token('robot')
         self.world.assigned('robot')
         self.assertExit(0, self.forge('issue', 'claim', '5'))
         self.assertEqual(self.world.claims(), ['+robot'])
@@ -424,7 +446,6 @@ class ChangeWrites:
 
     def test_a_comment_on_a_change_can_be_edited_later(self):
         self.world.writes()
-        (self.root / 'b.md').write_text('hi', encoding='utf-8')
         made = self.data('change', 'comment', '12', '--body-file', 'b.md')
         self.assertEqual(set(made), {'id', 'url'})
         for name in (str(made['id']), made['url']):
@@ -433,7 +454,6 @@ class ChangeWrites:
 
     def test_a_change_is_opened_and_annotated(self):
         self.world.writes()
-        (self.root / 'b.md').write_text('hi', encoding='utf-8')
         made = self.data('change', 'create', '--draft', '--title', 'T', '--body-file', 'b.md', '--label', 'bug')
         self.assertEqual((made['number'], made['ref']), (12, self.world.ref))
         self.assertIn('url', made)
@@ -538,7 +558,7 @@ class GitHubContract(CardWrites, ChangeWrites, Gate, Reads, ForgeCase):
         self.assertEqual(self.calls(), [])
 
 
-class GitLabContract(Reads, ForgeCase):
+class GitLabContract(CardWrites, Reads, ForgeCase):
     World = GitLabWorld
 
 

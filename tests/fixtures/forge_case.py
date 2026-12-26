@@ -74,6 +74,13 @@ class ForgeCase(unittest.TestCase):
         self.log.unlink()
         return [json.loads(line) for line in lines]
 
+    def token(self, value):
+        """The token file of the bot of the board in GITLAB. GitHub does not look at it."""
+        path = self.home / '.config/super-board/gitlab.example.com%2Fgroup%2Fteam%2Fapp.token'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch(mode=0o600)
+        path.write_text(value, encoding='utf-8')
+
     def config(self, name, root=None, **config):
         path = (root or self.root) / '.claude/super-board/configs' / f'{name}.json'
         path.parent.mkdir(parents=True, exist_ok=True)

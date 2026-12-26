@@ -4,9 +4,11 @@ and answers in the shapes a real GitLab CE 19.7 gave. Anything it does not know 
 error, never an empty success: a new call must be tried on a real GitLab first.
 
 State: url, me (who is logged in, null: nobody), users {name: {id, bot, level}}, project
-{path, default_branch, renamed_from}, labels, issues, changes, faults. A fault is
-{match, times, down | status, headers, body, stderr}: match is text in the path or the
-query, times how many calls it takes (absent: all)."""
+{path, default_branch, renamed_from}, labels, boards, issues, changes, faults. A fault is
+{match, writes, times, after, set, down | status, headers, body, stderr}: match is text in
+"METHOD path data", writes takes only writes, times how many calls it takes (absent: all).
+after: GitLab does the call first, then the fault strikes. set: what another agent does to
+an issue at that moment, {issue: number, field: value}; alone, the call is still answered."""
 import json
 import os
 from pathlib import Path
@@ -34,7 +36,7 @@ def change(number, title='', **more):
 
 
 def world(**more):
-    return {'url': 'https://gitlab.example.com', 'me': 'robot', 'labels': [], 'issues': [], 'changes': [], 'faults': [],
+    return {'url': 'https://gitlab.example.com', 'me': 'robot', 'labels': [], 'boards': [], 'issues': [], 'changes': [], 'faults': [],
             'users': {'ann': {'id': 1, 'bot': False, 'level': 30}, 'robot': {'id': 2, 'bot': True, 'level': 30}},
             'project': {'path': 'group/team/app', 'default_branch': 'main'}, **more}
 
@@ -47,7 +49,17 @@ class Refused(Exception):
         self.status, self.message = status, message
 
 
+class Answer(Exception):
+    def __init__(self, status, body, headers=()):
+        super().__init__(status)
+        self.parts = status, body, headers
+
+
 def answer(status, body, headers=()):
+    raise Answer(status, body, headers)
+
+
+def show(status, body, headers):
     text = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)
     head = ''.join(f'{name}: {value}\r\n' for name, value in dict(headers).items())
     sys.stdout.buffer.write(f'HTTP/1.1 {status} {"OK" if status < 400 else "Error"}\n{head}\r\n{text}'.encode())
@@ -102,6 +114,97 @@ class Rest:
         shown.pop('discussion')
         return shown if found['position'] else {name: value for name, value in shown.items() if name != 'position'}
 
+    def board(self, found):
+        return {'id': found['id'], 'name': found['name'], 'lists': [{'id': number, 'label': {'name': name}} for number, name in enumerate(found['lists'])]}
+
+    def inside(self, path):
+        """What follows projects/:id/ in the path."""
+        found = re.fullmatch(r'projects/([^/]+)(?:/(.*))?', path)
+        if not found:
+            unknown(path)
+        project, name = self.state['project'], unquote(found[1])
+        if name.lower() not in (project['path'].lower(), project.get('renamed_from')):
+            raise Refused(404, '404 Project Not Found')
+        return name, found[2]
+
+    def write(self, method, path, sent):
+        state = self.state
+        name, rest = self.inside(path)
+        if name == state['project'].get('renamed_from'):
+            raise Refused(405, 'Non GET methods are not allowed for moved projects')
+
+        def take(*names):
+            if extra := set(sent) - set(names):
+                unknown(f'{method} {path} with {sorted(extra)}')
+            for text in (sent.get('description'), sent.get('body')):
+                if re.search(r'^/\w', text or '', re.M):
+                    unknown(f'the quick action in {text!r}')
+            if 'title' in sent and not sent['title'].strip():
+                raise Refused(400, {'title': ["can't be blank"]})
+            return [sent.get(name) for name in names]
+
+        def relabel(entry, add, remove):
+            number = max([event[0] for found in state['issues'] for event in found['events']], default=0)
+            for action, given in (('add', add), ('remove', remove)):
+                for label in filter(None, (given or '').split(',')):
+                    if (label in entry['labels']) == (action == 'add'):
+                        continue
+                    number += 1
+                    entry['events'].append([number, action, label])
+                    if action == 'add':
+                        entry['labels'].append(label)
+                        state['labels'] += [label] * (label not in state['labels'])  # GitLab creates it
+                    else:
+                        entry['labels'].remove(label)
+
+        if (method, rest) == ('POST', 'labels'):
+            label, color = take('name', 'color')
+            if not re.fullmatch('#[0-9A-Fa-f]{6}', color):
+                raise Refused(400, {'color': ['must be a valid color code']})
+            if label in state['labels']:
+                raise Refused(409, 'Label already exists')
+            state['labels'].append(label)
+            answer(201, {'id': len(state['labels']) - 1, 'name': label})
+        if (method, rest) == ('POST', 'boards'):
+            [title] = take('name')
+            state['boards'].append({'id': len(state['boards']) + 1, 'name': title, 'lists': []})
+            answer(201, self.board(state['boards'][-1]))
+        if method == 'POST' and (found := re.fullmatch(r'boards/(\d+)/lists', rest)):
+            [label] = take('label_id')
+            [board] = [board for board in state['boards'] if board['id'] == int(found[1])]
+            if state['labels'][label] in board['lists']:
+                raise Refused(400, {'error': 'Label has already been taken'})
+            board['lists'].append(state['labels'][label])
+            answer(201, {'id': len(board['lists']), 'label': {'name': state['labels'][label]}})
+        if (method, rest) == ('POST', 'issues'):
+            title, text, labels = take('title', 'description', 'labels')
+            entry = issue(max([found['iid'] for found in state['issues']], default=0) + 1, title, description=text)
+            state['issues'].append(entry)
+            relabel(entry, labels, '')
+            answer(201, self.issue(entry))
+        if method == 'PUT' and (found := re.fullmatch(r'issues/(\d+)', rest)):
+            entry = item(state['issues'], found[1])
+            title, text, add, remove, event = take('title', 'description', 'add_labels', 'remove_labels', 'state_event')
+            entry.update({name: value for name, value in (('title', title), ('description', text)) if value is not None})
+            relabel(entry, add, remove)
+            if event:
+                entry['state'] = {'close': 'closed'}[event]
+            answer(200, self.issue(entry))
+        if found := re.fullmatch(r'issues/(\d+)/notes(?:/(\d+))?', rest):
+            entry = item(state['issues'], found[1])
+            [text] = take('body')
+            if (method, found[2]) == ('POST', None):
+                made = note(max([old['id'] for old in entry['notes']], default=0) + 1, text, state['me'])
+                entry['notes'].append(made)
+                answer(201, self.note(made))
+            if method == 'PUT' and found[2]:
+                for old in entry['notes']:
+                    if old['id'] == int(found[2]):
+                        old['body'] = text
+                        answer(200, self.note(old))
+                raise Refused(404, '404 Not found')
+        unknown(f'{method} {path}')
+
     def get(self, path):
         state = self.state
         if path == 'user':
@@ -109,17 +212,14 @@ class Rest:
         if path == 'users':
             [name] = self.take('username')
             answer(200, [self.author(name)] if name in state['users'] else [])
-        found = re.fullmatch(r'projects/([^/]+)(?:/(.*))?', path)
-        if not found:
-            unknown(path)
-        project, name, rest = state['project'], unquote(found[1]), found[2]
-        if name.lower() not in (project['path'].lower(), project.get('renamed_from')):
-            raise Refused(404, '404 Project Not Found')
+        project, (_, rest) = state['project'], self.inside(path)
         if rest is None:
             answer(200, {'id': 16, 'path_with_namespace': project['path'], 'default_branch': project['default_branch']})
         if rest == 'labels':
             [search] = self.take('search')
             self.page([{'id': number, 'name': label} for number, label in enumerate(state['labels']) if (search or '') in label])
+        if rest == 'boards':
+            self.page([self.board(board) for board in state['boards']])
         if member := re.fullmatch(r'members/all/(\d+)', rest):
             level = [user['level'] for user in state['users'].values() if str(user['id']) == member[1]]
             if not level or not level[0]:
@@ -239,6 +339,8 @@ def graphql(state, sent):
     def bots(arguments, variables):
         return [{'id': f'gid://gitlab/User/{user["id"]}', 'bot': user['bot']} for user in users.values() if f'gid://gitlab/User/{user["id"]}' in variables['ids']]
 
+    if sent['query'].startswith('mutation'):
+        assign(state, sent)
     words = tokens(sent['query'])
     words = words[words.index('{') + 1:]
     variables = sent['variables']
@@ -248,6 +350,46 @@ def graphql(state, sent):
         answer(200, {'data': select(root, selection(words), variables)})
     except Refused as error:
         answer(200, {'errors': [{'message': error.message, 'extensions': {'code': 'undefinedField'}}]})
+
+
+def assign(state, sent):
+    """One assignee per issue, as on GitLab CE: a second APPEND is accepted and does nothing."""
+    if 'issueSetAssignees(input:{projectPath:$project,iid:$iid,assigneeUsernames:$names,operationMode:$mode}){errors}' not in sent['query']:
+        unknown(sent['query'])
+    given = sent['variables']
+    found = [entry for entry in state['issues'] if str(entry['iid']) == given['iid'] and given['project'].lower() == state['project']['path'].lower()]
+    if not found:
+        answer(200, {'data': {'issueSetAssignees': None}, 'errors': [{'message': "The resource that you are attempting to access does not exist or you don't have permission to perform this action"}]})
+    people = [name for name in state['users'] if name.lower() in [wanted.lower() for wanted in given['names']]]
+    if given['mode'] == 'APPEND':
+        found[0]['assignees'] = found[0]['assignees'] or people[:1]
+    elif given['mode'] == 'REMOVE':
+        found[0]['assignees'] = [name for name in found[0]['assignees'] if name not in people]
+    else:
+        unknown(given['mode'])
+    answer(200, {'data': {'issueSetAssignees': {'errors': []}}})
+
+
+def serve(state, method, where, text):
+    if not state['me']:
+        answer(401, {'message': '401 Unauthorized'})
+    if where == 'graphql':
+        graphql(state, json.loads(text))
+    path, _, query = where.partition('?')
+    try:
+        Rest(state, query).get(path) if method == 'GET' else Rest(state, query).write(method, path, json.loads(text))
+    except Refused as error:
+        answer(error.status, {'message': error.message})
+
+
+def strike(fault, state):
+    if 'set' in fault:
+        item(state['issues'], fault['set']['issue']).update({name: value for name, value in fault['set'].items() if name != 'issue'})
+    if fault.get('down'):
+        return None
+    if 'status' in fault:
+        raise Answer(fault['status'], fault.get('body', {'message': f'{fault["status"]}'}), fault.get('headers', {}))
+    return True
 
 
 def main(argv):
@@ -261,26 +403,36 @@ def main(argv):
         log.write(json.dumps([*argv, {'stdin': text, 'env': env}]) + '\n')
     if argv[:2] != ['api', '--include']:
         unknown(' '.join(argv))
-    rest = argv[2:]
+    method, rest = (argv[3], argv[4:]) if argv[2] == '-X' else ('GET', argv[2:])
     if rest[1:] not in ([], ['--input', '-', '-H', 'Content-Type: application/json']):
         unknown(' '.join(argv))
-    for fault in state['faults']:
-        if fault.get('match', '') in rest[0] + text and fault.get('times', 1) > 0:
-            if 'times' in fault:
-                fault['times'] -= 1
+    writes = method != 'GET' or text.startswith('{"query": "mutation')
+    lost = 'ERROR Get "https://gitlab.example.com": dial tcp: connection refused'
+    reply = None
+    for fault in [*state['faults']]:
+        if fault.get('match', '') not in f'{method} {rest[0]} {text}' or fault.get('writes') and not writes or fault.get('times', 1) <= 0:
+            continue
+        if 'times' in fault:
+            fault['times'] -= 1
+        try:
+            if fault.get('after'):
+                try:
+                    serve(state, method, rest[0], text)
+                except Answer as done:
+                    reply = done
+            if strike(fault, state) is None:
                 path.write_text(json.dumps(state), encoding='utf-8')
-            if fault.get('down'):
-                sys.exit(fault.get('stderr', 'ERROR Get "https://gitlab.example.com": dial tcp: connection refused'))
-            answer(fault['status'], fault.get('body', {'message': f'{fault["status"]}'}), fault.get('headers', {}))
-    if not state['me']:
-        answer(401, {'message': '401 Unauthorized'})
-    if rest[0] == 'graphql':
-        graphql(state, json.loads(text))
-    where, _, query = rest[0].partition('?')
-    try:
-        Rest(state, query).get(where)
-    except Refused as error:
-        answer(error.status, {'message': error.message})
+                sys.exit(fault.get('stderr', lost))
+        except Answer as struck:
+            reply = struck
+        break
+    if not reply:
+        try:
+            serve(state, method, rest[0], text)
+        except Answer as done:
+            reply = done
+    path.write_text(json.dumps(state), encoding='utf-8')
+    show(*reply.parts)
 
 
 if __name__ == '__main__':
