@@ -57,9 +57,9 @@ class LiveCase(unittest.TestCase):
                    'HOME': str(cls.home), 'SB_GITHUB_HALT_FILE': str(cls.halt), 'PYTHONDONTWRITEBYTECODE': '1'}
 
     @classmethod
-    def make_bot(cls, name):
+    def make_bot(cls, name, level=30):
         """(its username, a home folder that holds its token, the token)."""
-        bot = api('POST', f'{cls.path}/access_tokens', name=name, scopes=['api'], access_level=30, expires_at=(date.today() + timedelta(days=2)).isoformat())
+        bot = api('POST', f'{cls.path}/access_tokens', name=name, scopes=['api'], access_level=level, expires_at=(date.today() + timedelta(days=2)).isoformat())
         path = cls.temp / name / '.config/super-board' / (quote(f'{URL.split("://")[1]}/{cls.name}', safe='') + '.token')
         path.parent.mkdir(parents=True)
         path.touch(mode=0o600)

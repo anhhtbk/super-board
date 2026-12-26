@@ -2,16 +2,19 @@
 """What only the GitLab adapter does: columns from labels, paging, rate limits, the
 address and login of a call, and the halt reasons. The shared contract is tested in
 test_forge_contract.py. Offline: tests/fixtures/fake_glab.py is the GitLab."""
+from base64 import b64encode
 import json
 from pathlib import Path
 import shutil
 import sys
 import time
 import unittest
+from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'fixtures'))
 from fake_glab import change, issue, note, world  # noqa: E402
 from forge_case import GITLAB, ROOT, ForgeCase  # noqa: E402
+from git_http_server import GitServer  # noqa: E402
 
 SHA, MERGE, SQUASH = 'a' * 40, 'b' * 40, 'c' * 40
 URL, PROJECT = GITLAB['gitlab']['url'], GITLAB['gitlab']['project']
@@ -648,6 +651,226 @@ class Outcomes(Writes):
         GitLabCase.has(self, project={'path': 'group/new', 'renamed_from': PROJECT, 'default_branch': 'main'}, issues=[issue(5)])
         self.assertExit(66, self.forge(*self.COMMENT), 'group/new')
         self.assertFalse(self.halt.exists())
+
+
+# Line 3 is new, line 6 of the old text is gone, and a second hunk starts at 20 (old) and 20 (new).
+TWO_HUNKS = '''diff --git a/one.txt b/one.txt
+--- a/one.txt
++++ b/one.txt
+@@ -0,0 +1 @@
++x
+diff --git a/old.txt "b/n\\303\\251w.txt"
+similarity index 90%
+--- a/old.txt
++++ "b/n\\303\\251w.txt"
+@@ -2,5 +2,5 @@
+ two\f\u2028still two
++added
+ three
+ four
+ five
+-six
+@@ -20 +20 @@ after
+-diff --git a/one.txt b/one.txt
++twenty
+\\ No newline at end of file
+'''
+
+
+class Changes(Writes):
+    """One change, !12, a draft."""
+
+    def has(self, faults=(), **more):
+        given = {'draft': True, 'sha': SHA, 'diff': TWO_HUNKS, **more}
+        GitLabCase.has(self, labels=['bug'], branches=['work'], faults=list(faults), changes=[change(12, given.pop('title', 'Draft: T'), **given)])
+
+    def change(self):
+        return self.now()['changes'][-1]
+
+    def note(self, *place, sha=SHA):
+        return self.forge('change', 'note', '12', '--path', *place, '--sha', sha, *self.body('see'))
+
+    def test_a_change_is_made_without_looking_at_the_remotes(self):
+        self.has()
+        self.run_cmd('git', 'remote', 'set-url', 'origin', 'ssh://git@gitlab.example.com:2224/group/team/app.git', check=True)
+        self.run_cmd('git', 'symbolic-ref', 'HEAD', 'refs/heads/work', check=True)
+        made = self.data('change', 'create', '--draft', '--title', '[Draft] draft: Add export', *self.body('/merge'), '--label', 'bug')
+        self.assertEqual(made, {'number': 13, 'ref': '!13', 'url': f'{URL}/{PROJECT}/-/merge_requests/13'})
+        self.assertEqual(self.bodies(), [{'title': 'Draft: Add export', 'description': ' /merge', 'labels': 'bug', 'source_branch': 'work', 'target_branch': 'main'}])
+        self.assertExit(69, self.forge('change', 'create', '--title', 'T', *self.body('x')), 'already exists')
+        self.assertExit(69, self.forge('change', 'create', '--title', 'T', *self.body('x'), '--head', 'gone', '--base', 'next'), 'does not exist')
+        self.assertEqual(self.bodies()[-1]['target_branch'], 'next')
+        self.assertExit(3, self.forge('change', 'create', '--title', 'T', *self.body('x'), '--label', 'bgu'))
+        self.assertExit(64, self.forge('change', 'create', '--title', 'T', *self.body('x'), '--label', 'status::qa'))
+        self.assertEqual(self.bodies(), [])
+
+    def test_out_of_draft(self):
+        for title in ('Draft: T', '[DRAFT] T', '(draft)draft: T', 'draft - T'):
+            self.has(title=title)
+            self.assertExit(0, self.forge('change', 'ready', '12'))
+            self.assertEqual((self.change()['title'], self.change()['draft']), ('T', False), title)
+        self.calls()
+        self.assertExit(0, self.forge('change', 'ready', '12'))
+        self.assertEqual(self.bodies(), [])
+        self.has([{'match': 'PUT', 'status': 200, 'body': {'draft': True}}])
+        self.assertExit(69, self.forge('change', 'ready', '12'), 'still')
+
+    def test_no_text_is_a_command_to_gitlab(self):
+        self.has(notes=[note(1, 'old', 'robot')], lines={'one.txt': [[None, 1]]})
+        for command in (('body', '12'), ('comment', '12'), ('comment', '12', '--edit', '1'), ('note', '12', '--path', 'one.txt', '--sha', SHA),
+                        ('note', '12', '--edit', '1')):
+            self.assertExit(0, self.forge('change', *command, *self.body('/merge')))
+            [sent] = self.bodies()
+            self.assertEqual(sent.get('description', sent.get('body')), ' /merge', command)
+
+    def test_where_a_note_hangs(self):
+        name, known = 'n\u00e9w.txt', [[None, 3], [7, None], [3, 4], [1, 1], [10, 10], [None, 20], [20, None], [30, 30], [5, 6]]
+        for place, old, new in ((['--line', '3'], None, 3), (['--line', '4'], 3, 4), (['--line', '1'], 1, 1), (['--line', '10'], 10, 10),
+                                (['--line', '20'], None, 20), (['--line', '30'], 30, 30), (['--line', '20', '--side', 'old'], 20, None),
+                                (['--line', '5', '--side', 'old'], 5, 6), ([], None, None)):
+            self.has(lines={name: known})
+            self.assertExit(0, self.note(name, *place))
+            sent = self.bodies()[0]['position']
+            self.assertEqual((sent.get('old_line'), sent.get('new_line')), (old, new), place)
+            self.assertEqual((sent['old_path'], sent['new_path'], sent['position_type']), ('old.txt', name, 'text' if place else 'file'))
+        self.assertExit(0, self.note(name, '--line', '4', '--start-line', '3'))
+        span = self.bodies()[0]['position']['line_range']
+        self.assertEqual({key: value for key, value in span['start'].items() if key != 'line_code'}, {'type': 'new', 'new_line': 3})
+        self.assertEqual({key: value for key, value in span['end'].items() if key != 'line_code'}, {'type': None, 'old_line': 3, 'new_line': 4})
+        self.assertRegex(span['start']['line_code'], r'^[0-9a-f]{40}_3_3$')
+
+    def test_a_note_that_cannot_be_placed(self):
+        self.has()
+        self.assertExit(69, self.note('none.txt'), 'does not change none.txt')
+        self.assertExit(69, self.note('one.txt', '--line', '900'), 'leave out --line')
+        self.assertExit(69, self.note('one.txt', sha=MERGE), f'its newest diff is of {SHA}')
+        self.has(diff='diff --git a/x.png b/x.png\nBinary files differ\n')
+        self.assertExit(69, self.note('x.png', '--line', '1'), 'changes no lines')
+        self.assertExit(0, self.note('x.png'))
+        self.has(sha=None)
+        self.assertExit(69, self.note('one.txt'))
+        self.assertFalse(self.halt.exists())
+
+    def test_a_note_gitlab_saved_and_called_an_error(self):
+        lines = {'one.txt': [[None, 1]]}
+        self.has([{'match': 'discussions', 'writes': True, 'after': True, 'status': 500}], lines=lines)
+        result = self.note('one.txt', '--line', '1')
+        self.assertExit(0, result)
+        self.assertEqual(json.loads(result.stdout)['id'], self.change()['notes'][0]['id'])
+        self.has([{'match': 'discussions', 'writes': True, 'status': 500}], lines=lines, notes=[note(1, 'other', position={'new_path': 'one.txt'}), note(2, 'see')])
+        self.calls()
+        self.assertExit(79, self.note('one.txt', '--line', '1'), 'Note outcome unknown')
+        self.assertEqual(len(self.bodies()), 1)
+        self.assertNotIn('read', json.loads(self.halt.read_text()).get('operation') or {})
+
+    def test_threads(self):
+        self.has(notes=[note(1, 'plain'), note(2, 'why?', discussion='T1', resolvable=True)])
+        self.assertExit(0, self.forge('change', 'resolve', '12', 'T1'))
+        self.assertTrue(self.change()['notes'][1]['resolved'])
+        self.assertExit(69, self.forge('change', 'resolve', '12', 'd1'))
+        self.assertExit(3, self.forge('change', 'resolve', '12', '../../13'))
+        self.has([{'match': 'PUT', 'status': 200, 'body': {'notes': [{'resolvable': True, 'resolved': False}]}}])
+        self.assertExit(69, self.forge('change', 'resolve', '12', 'T1'), 'is not resolved')
+
+
+class Pushes(GitLabCase):
+    """The bot pushes over real HTTP from a machine that logs in as someone else everywhere."""
+
+    def setUp(self):
+        super().setUp()
+        (self.temp / 'srv/group/team').mkdir(parents=True)
+        self.bare = self.temp / 'srv/group/team/app.git'
+        self.git('init', '-q', '--bare', '-b', 'main', self.bare)
+        self.git('config', '--file', self.bare / 'config', 'http.receivepack', 'true')
+        self.server = GitServer(self.temp / 'srv', 'bot-token')
+        self.addCleanup(self.server.close)
+        self.config('lab', forge='gitlab', gitlab={'url': self.server.url, 'project': PROJECT}, notifications={'bot_identity': 'robot'})
+        self.token_path = self.home / '.config/super-board' / (quote(f'{self.server.url.split("://")[1]}/{PROJECT}', safe='') + '.token')
+        self.token_path.parent.mkdir(parents=True)
+        self.token_path.write_text('bot-token\n')
+        self.global_config = self.home / '.gitconfig'
+        self.global_config.write_text('[user]\n\tname = t\n\temail = t@example.com\n')
+        self.git('commit', '-q', '--allow-empty', '-m', 'one')
+        self.git('push', '-q', self.bare, 'main')
+        self.origin = f'ssh://git@127.0.0.1:2224/{PROJECT}.git'
+        self.git('remote', 'set-url', 'origin', self.origin)
+        self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        self.git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
+        self.git('switch', '-q', '-c', 'work')
+
+    def git(self, *args):
+        return self.run_cmd('git', *args, check=True).stdout.strip()
+
+    def branches(self):
+        return self.git('--git-dir', self.bare, 'for-each-ref', '--format=%(refname:short)').split()
+
+    def test_as_the_bot_whatever_else_is_set_up(self):
+        (self.home / '.netrc').write_text('machine 127.0.0.1 login ann password users-token\n')
+        with self.global_config.open('a') as config:
+            config.write(f'[credential]\n\thelper = "!f() {{ echo username=ann; echo password=users-token; }}; f"\n'
+                         f'[credential "{self.server.url}"]\n\thelper = "!f() {{ echo username=ann; echo password=users-token; }}; f"\n'
+                         f'[http "{self.server.url}/"]\n\textraHeader = "Authorization: Basic {b64encode(b"ann:users-token").decode()}"\n'
+                         f'[url "ssh://git@127.0.0.1:2224/"]\n\tinsteadOf = {self.server.url}/\n\tpushInsteadOf = {self.server.url}/\n')
+        for origin in (self.origin, f'git@127.0.0.1:{PROJECT}', f'{self.server.url}/{PROJECT}.git', f'{self.server.url}/{PROJECT}'):
+            self.git('remote', 'set-url', 'origin', origin)
+            self.git('commit', '-q', '--allow-empty', '-m', origin)
+            self.server.pushed.clear()
+            self.assertEqual(self.data('change', 'push'), {'branch': 'work', 'sha': self.git('rev-parse', 'HEAD')})
+            self.assertEqual(self.server.pushed, ['oauth2'], origin)
+            self.assertEqual(self.git('--git-dir', self.bare, 'rev-parse', 'work'), self.git('rev-parse', 'HEAD'))
+        saved = (self.root / '.git/config').read_text()
+        for word in ('token', 'helper', 'http.', 'insteadOf', 'proactive'):
+            self.assertNotIn(word, saved)
+        self.assertEqual(self.data('change', 'prune', 'work'), {'deleted': ['work']})
+        self.assertEqual((self.branches(), self.server.pushed), (['main'], ['oauth2', 'oauth2']))
+
+    def test_without_its_token_nothing_is_pushed(self):
+        for text, said in (('', 'no usable token'), ('two words', 'no usable token'), (None, 'no usable token'), ('stale', 'cannot log in')):
+            self.token_path.unlink(missing_ok=True)
+            if text is not None:
+                self.token_path.write_text(text)
+            self.assertExit(66, self.forge('change', 'push'), said)
+        self.assertEqual((self.branches(), set(self.server.pushed)), (['main'], {'oauth2 was turned away'}))
+        self.assertFalse(self.halt.exists())
+
+    def test_a_lost_connection(self):
+        self.server.lose, self.server.arrives = 1, True
+        self.assertEqual(self.data('change', 'push')['branch'], 'work')
+        self.assertEqual(self.server.pushed, ['oauth2'])
+        self.git('commit', '-q', '--allow-empty', '-m', 'two')
+        self.server.pushed.clear()
+        self.server.lose, self.server.arrives = 1, False
+        self.assertEqual(self.data('change', 'push')['branch'], 'work')
+        self.assertEqual(self.server.pushed, ['oauth2'] * 2)
+        self.git('commit', '-q', '--allow-empty', '-m', 'three')
+        self.server.pushed.clear()
+        self.server.lose = 5
+        self.assertExit(79, self.forge('change', 'push'), 'Push outcome unknown for work')
+        self.assertEqual(self.server.pushed, ['oauth2'] * 2)
+
+    def test_origin_must_be_the_project_of_the_board(self):
+        for origin in ('ssh://git@127.0.0.1:2224/group/other.git', f'{self.server.url}/my{PROJECT}.git'):
+            self.git('remote', 'set-url', 'origin', origin)
+            self.assertExit(66, self.forge('change', 'push'), 'pushes nowhere else')
+        self.git('remote', 'set-url', 'origin', self.origin)
+        self.git('config', '--add', 'remote.origin.pushurl', 'ssh://git@127.0.0.1:2224/group/other.git')
+        self.assertExit(66, self.forge('change', 'push'), 'pushes nowhere else')
+        self.git('config', '--unset-all', 'remote.origin.pushurl')
+        with self.global_config.open('a') as config:
+            config.write(f'[url "https://elsewhere/{PROJECT}"]\n\tinsteadOf = {self.origin}\n')
+        self.assertExit(66, self.forge('change', 'push'), 'insteadOf')
+        self.assertEqual(self.server.pushed, [])
+
+    def test_a_git_that_cannot_skip_netrc(self):
+        real, shim = shutil.which('git'), self.bin / 'git'
+        shim.write_text(f'#!/bin/sh\n[ "$1" = --version ] && {{ echo "git version 2.45.1"; exit; }}\nexec {real} "$@"\n')
+        shim.chmod(0o755)
+        (self.home / '.netrc').write_text('machine other.example.com login ann password x\n')
+        self.assertExit(0, self.forge('change', 'push'))
+        for text in ('machine 127.0.0.1\n login ann password x\n', 'default login ann password x\n'):
+            (self.home / '.netrc').write_text(text)
+            self.assertExit(66, self.forge('change', 'push'), 'update git to 2.46')
+        self.assertEqual(self.server.pushed, ['oauth2'])
 
 
 class FileBug(Writes):

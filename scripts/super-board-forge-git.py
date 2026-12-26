@@ -16,6 +16,7 @@ from urllib.parse import quote
 # What git and the servers say when a push did not go through. Anything else is unclear.
 LOGIN = re.compile(r'authentication failed|could not read (?:username|password)|terminal prompts disabled|permission denied \(|'
                    r'host key verification failed|repository not found|does not appear to be a git repository|'
+                   r'could not be found or you don.t have permission|certificate problem|certificate verification failed|'
                    r'HTTP 401|returned error: 401', re.I)
 REFUSED = re.compile(r'\[rejected\]|\[remote rejected\]|non-fast-forward|protected branch|hook declined|'
                      r'permission to \S+ denied|not allowed to push|HTTP 403|returned error: 403|remote ref does not exist', re.I)
@@ -32,7 +33,7 @@ class Git:
         git = self.forge.git
         default = git('symbolic-ref', '-q', '--short', 'refs/remotes/origin/HEAD', cwd=cwd).removeprefix('origin/')
         if not default:
-            line = re.match(r'ref: refs/heads/(\S+)', git('ls-remote', '--symref', 'origin', 'HEAD', cwd=cwd))
+            line = re.match(r'ref: refs/heads/(\S+)', git(*self.adapter.git_login(cwd), 'ls-remote', '--symref', 'origin', 'HEAD', cwd=cwd))
             default = line[1] if line else ''
         common = git('rev-parse', '--path-format=absolute', '--git-common-dir', cwd=cwd)
         roots = {Path(git('rev-parse', '--show-toplevel', cwd=cwd) or '.'), Path(common or '.').parent}
@@ -51,7 +52,7 @@ class Git:
     # ── sending ─────────────────────────────────────────────────────────
     def run(self, *args, cwd=None):
         env = {**os.environ, 'LC_ALL': 'C', 'GIT_TERMINAL_PROMPT': '0'}
-        return subprocess.run(['git', *args], cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors='replace')
+        return subprocess.run(['git', *self.adapter.git_login(cwd), *args], cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors='replace')
 
     def send(self, *args, cwd=None):
         """Push once: None when it went through, else what git said when that is unclear."""

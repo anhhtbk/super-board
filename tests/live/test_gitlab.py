@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """The GitLab adapter against a real GitLab. By hand only: see README.md."""
+from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
+import subprocess
 import sys
 import time
 import unittest
 from urllib.error import HTTPError
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -209,6 +212,144 @@ class Writes(LiveCase):
             for run in runs:
                 self.assertExit(0, run.result())
             self.assertEqual(len([label for label in self.read(number)['labels'] if label.startswith('status::')]), 1)
+
+
+class Changes(LiveCase):
+    """A branch, pushed by the bot and turned into a change, on a machine set up to log in as someone else."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.rival, _, rival_token = cls.make_bot('rival', 40)
+        parts = urlsplit(URL)
+        login = b64encode(f'oauth2:{rival_token}'.encode()).decode()
+        (cls.home / '.netrc').write_text(f'machine {parts.hostname} login oauth2 password {rival_token}\n')
+        (cls.home / '.gitconfig').write_text(f'''[user]
+\tname = t
+\temail = t@example.com
+[credential "{URL}"]
+\thelper = "!f() {{ echo username=oauth2; echo password={rival_token}; }}; f"
+[http "{URL}/"]
+\textraHeader = "Authorization: Basic {login}"
+''')
+        cls.origin = f'ssh://git@{parts.hostname}:2224/{cls.name}.git'
+        cls.git('remote', 'add', 'origin', cls.origin)
+        cls.git('fetch', '-q', f'{URL}/{cls.name}.git', 'main:refs/remotes/origin/main')
+        cls.git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
+        cls.git('reset', '-q', '--hard', 'origin/main')
+        cls.lines = [f'line {number}' for number in range(1, 61)]
+        cls.save('a.txt', cls.lines)
+        cls.save('old.txt', cls.lines)
+        cls.commit('base')
+        cls.git('push', '-q', f'{URL}/{cls.name}.git', 'main')
+
+    @classmethod
+    def git(cls, *args):
+        result = subprocess.run(['git', *map(str, args)], cwd=cls.root, env=cls.env, capture_output=True, text=True)
+        if result.returncode:
+            raise RuntimeError(f'git {args[0]}: {result.stderr}')
+        return result.stdout.strip()
+
+    @classmethod
+    def save(cls, name, lines):
+        (cls.root / name).parent.mkdir(exist_ok=True)
+        (cls.root / name).write_text(''.join(f'{line}\n' for line in lines), encoding='utf-8')
+
+    @classmethod
+    def commit(cls, message):
+        cls.git('add', '-A', '--', ':!.claude', ':!b.md')
+        cls.git('commit', '-q', '-m', message)
+        return cls.git('rev-parse', 'HEAD')
+
+    def file(self, text):
+        (self.root / 'b.md').write_text(text)
+        return '--body-file', 'b.md'
+
+    def pushers(self):
+        """{branch: who pushed it last}"""
+        return {event['push_data']['ref']: event['author_username'] for event in reversed(api('GET', f'{self.path}/events?action=pushed'))}
+
+    def test_the_life_of_a_change(self):
+        self.git('switch', '-q', '-c', 'issue-5-x', 'main')
+        self.save('a.txt', [*self.lines[:29], 'CHANGED', *self.lines[30:40], 'ADDED', *self.lines[40:]])
+        self.git('mv', 'old.txt', 'new.txt')
+        self.save('new.txt', [*self.lines[:-1], 'END'])
+        self.save('a b/é.txt', ['one'])
+        sha = self.commit('work')
+        self.assertEqual(self.data('change', 'push'), {'branch': 'issue-5-x', 'sha': sha})
+        self.assertEqual(self.pushers()['issue-5-x'], self.bot)
+        self.assertEqual(self.pushers()['main'], self.rival)
+        saved = (self.root / '.git/config').read_text()
+        self.assertIn(self.origin, saved)
+        for word in ('glpat', 'helper', 'sslCA', 'http', 'insteadOf'):
+            self.assertNotIn(word, saved)
+
+        made = self.data('change', 'create', '--draft', '--title', 'Add export', *self.file('/close\ntext'))
+        number, page = made['number'], f'{self.path}/merge_requests/{made["number"]}'
+        self.assertEqual(made, {'number': number, 'ref': f'!{number}', 'url': f'{URL}/{self.name}/-/merge_requests/{number}'})
+        self.assertExit(69, self.forge('change', 'create', '--title', 'again', *self.file('x')))
+        self.assertExit(69, self.forge('change', 'create', '--title', 'none', '--head', 'nope', *self.file('x')))
+        change = api('GET', page)
+        self.assertEqual((change['state'], change['draft'], change['author']['username'], change['target_branch']), ('opened', True, self.bot, 'main'))
+
+        where = {'whole file': (['a.txt'], (None, None, None)), 'added': (['a.txt', '--line', 30], (30, None, 'new')),
+                 'removed': (['a.txt', '--line', 30, '--side', 'old'], (30, None, 'old')), 'context': (['a.txt', '--line', 29], (29, None, 'new')),
+                 'before': (['a.txt', '--line', 5], (5, None, 'new')), 'after': (['a.txt', '--line', 60], (60, None, 'new')),
+                 'lines': (['a.txt', '--line', 32, '--start-line', 30], (32, 30, 'new')), 'renamed': (['new.txt', '--line', 60], (60, None, 'new')),
+                 'odd name': (['a b/é.txt'], (None, None, None))}
+        for body, (place, _) in where.items():
+            self.data('change', 'note', number, '--sha', sha, *self.file(body), '--path', *place)
+        threads = {thread['comments'][0]['body']: thread for thread in self.data('change', 'threads', number)}
+        self.assertEqual({body: (thread['path'], thread['line'], thread['startLine'], thread['side']) for body, thread in threads.items()},
+                         {body: (place[0], *found) for body, (place, found) in where.items()})
+        for place in (['none.txt'], ['a.txt', '--line', 900], ['a b/é.txt', '--line', 1]):
+            self.assertExit(69, self.forge('change', 'note', number, '--sha', sha, *self.file('x'), '--path', *place))
+        first = threads['added']
+        self.assertEqual(self.data('change', 'note', number, *self.file('/close'), '--edit', first['comments'][0]['id'])['url'], first['comments'][0]['url'])
+        self.assertExit(0, self.forge('change', 'resolve', number, first['id']))
+        self.assertExit(3, self.forge('change', 'resolve', number, 'f' * 40))
+        self.assertEqual([thread['id'] for thread in self.data('change', 'threads', number) if thread['resolved']], [first['id']])
+
+        self.assertExit(0, self.forge('change', 'ready', number))
+        self.assertExit(0, self.forge('change', 'ready', number))
+        said = self.data('change', 'comment', number, *self.file('/close'))
+        self.assertEqual(self.data('change', 'comment', number, *self.file('hello'), '--edit', said['url']), said)
+        self.assertExit(0, self.forge('change', 'body', number, *self.file('/close\nnew')))
+        change = api('GET', page)
+        self.assertEqual((change['state'], change['draft'], change['title'], change['description'].strip()), ('opened', False, 'Add export', '/close\nnew'))
+        self.assertEqual([note['body'] for note in api('GET', f'{page}/notes') if not note['system'] and not note['resolvable']], ['hello'])
+
+        # A note right after a push waits for GitLab to work the diff out.
+        self.save('a.txt', ['FIRST', *self.lines])
+        sha = self.commit('more')
+        self.data('change', 'push')
+        self.data('change', 'note', number, '--sha', sha, '--path', 'a.txt', '--line', 1, *self.file('late'))
+        self.assertEqual(self.data('change', 'body', number)['headRefOid'], sha)
+
+        self.assertEqual(self.data('change', 'prune', 'issue-5-x'), {'deleted': ['issue-5-x']})
+        self.assertEqual([branch['name'] for branch in api('GET', f'{self.path}/repository/branches')], ['main'])
+        self.assertFalse(self.halt.exists())
+
+    def test_pushes_that_cannot_work(self):
+        self.git('switch', '-q', '-c', 'locked-1', 'main')
+        self.commit_file('locked')
+        api('POST', f'{self.path}/protected_branches', name='locked-*', push_access_level=0)
+        self.assertExit(69, self.forge('change', 'push'))
+        self.git('switch', '-q', 'main')
+        self.assertExit(64, self.forge('change', 'push'))
+        self.git('switch', '-q', '-c', 'issue-6-x')
+        self.commit_file('six')
+        [token] = (self.home / '.config/super-board').iterdir()
+        for text in ('glpat-aaaaaaaaaaaaaaaaaaaa', ''):
+            token.write_text(text)
+            self.addCleanup(token.write_text, self.token)
+            self.assertExit(66, self.forge('change', 'push'))
+        self.assertNotIn('issue-6-x', self.pushers())
+        self.assertFalse(self.halt.exists())
+
+    def commit_file(self, name):
+        self.save(f'{name}.txt', ['x'])
+        self.commit(name)
 
 
 class Limits(LiveCase):

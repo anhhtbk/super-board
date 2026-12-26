@@ -107,6 +107,9 @@ class GitHubWorld:
                         {'match': ['resolveReviewThread'], 'out': {'data': {}}},
                         {'match': ['{id, url: .html_url}'], 'out': {'id': 9, 'url': 'https://github.com/acme/app/issues/77#issuecomment-9'}})
 
+    def opened(self):
+        """Change 12 is a draft with thread T1 and note 9."""
+
     def writes_are_refused(self):
         self.writes({'match': [' '], 'rc': 1, 'err': 'gh: Validation Failed (HTTP 422)'})
 
@@ -166,7 +169,15 @@ class GitLabWorld:
 
     def writes(self, **more):
         self.healthy(labels=['bug', 'a', 'b', 'dropped', 'status::backlog', 'status::ready'],
-                     issues=[gitlab.issue(number, description='') for number in (5, 12, 76)], **more)
+                     issues=[gitlab.issue(number, description='') for number in (5, 12, 76)], **{'changes': [gitlab.change(11)], 'branches': ['issue-5-x'], **more})
+
+    def opened(self, **more):
+        same = [[line, line + 1] for line in range(1, 9)]
+        self.writes(changes=[gitlab.change(12, 'Draft: T', draft=True, sha=SHA, diff=DIFF, lines={'a.txt': [[None, 1], *same]}, notes=[
+            gitlab.note(8, 'why?', discussion='T1', resolvable=True), gitlab.note(9, 'see', 'robot', resolvable=True)])], **more)
+
+    def writes_are_refused(self):
+        self.opened(faults=[{'writes': True, 'status': 422}])
 
     def writes_are_lost(self):
         self.writes(faults=[{'writes': True, 'down': True}])
@@ -446,6 +457,7 @@ class ChangeWrites:
 
     def test_a_comment_on_a_change_can_be_edited_later(self):
         self.world.writes()
+        self.world.opened()
         made = self.data('change', 'comment', '12', '--body-file', 'b.md')
         self.assertEqual(set(made), {'id', 'url'})
         for name in (str(made['id']), made['url']):
@@ -454,9 +466,10 @@ class ChangeWrites:
 
     def test_a_change_is_opened_and_annotated(self):
         self.world.writes()
-        made = self.data('change', 'create', '--draft', '--title', 'T', '--body-file', 'b.md', '--label', 'bug')
+        made = self.data('change', 'create', '--draft', '--title', 'T', '--body-file', 'b.md', '--label', 'bug', '--head', 'issue-5-x')
         self.assertEqual((made['number'], made['ref']), (12, self.world.ref))
         self.assertIn('url', made)
+        self.world.opened()
         for place in ([], ['--line', '4'], ['--line', '4', '--start-line', '2', '--side', 'old']):
             self.assertEqual(set(self.data('change', 'note', '12', '--path', 'a.txt', '--sha', SHA, '--body-file', 'b.md', *place)), {'id', 'url'})
         self.assertEqual(set(self.data('change', 'note', '12', '--edit', '9', '--body-file', 'b.md')), {'id', 'url'})
@@ -558,7 +571,7 @@ class GitHubContract(CardWrites, ChangeWrites, Gate, Reads, ForgeCase):
         self.assertEqual(self.calls(), [])
 
 
-class GitLabContract(CardWrites, Reads, ForgeCase):
+class GitLabContract(CardWrites, ChangeWrites, Reads, ForgeCase):
     World = GitLabWorld
 
 

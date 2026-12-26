@@ -9,11 +9,13 @@ can repeat it.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
 import random
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -61,6 +63,9 @@ HISTORY_QUERY = '''query($project:ID!,$since:Time!,$first:Int!,$after:String){pr
 # APPEND leaves an assignee who is already there; PUT assignee_ids would replace them.
 ASSIGN = '''mutation($project:ID!,$iid:String!,$names:[String!]!,$mode:MutationOperationMode!){
   issueSetAssignees(input:{projectPath:$project,iid:$iid,assigneeUsernames:$names,operationMode:$mode}){errors}}'''
+
+# What GitLab takes for "still a draft" at the start of a title.
+DRAFT = re.compile(r'\A\s*(?:(?:\[draft\]|\(draft\)|draft:|draft\s-\s|draft$)\s*)+', re.I)
 
 BOTS_QUERY = 'query($ids:[ID!]){users(ids:$ids,first:100){nodes{id bot}}}'
 
@@ -157,6 +162,54 @@ def reason(value, labels):
     return 'NOT_PLANNED' if value == 'closed' and DROPPED in labels else None
 
 
+def part_of(diff, old, new):
+    """What a raw diff says about one file, from its first hunk on."""
+    def written(name):
+        """git puts a name with anything unusual in it in quotes, byte by byte."""
+        special = {7: 'a', 8: 'b', 9: 't', 10: 'n', 11: 'v', 12: 'f', 13: 'r', 34: '"', 92: '\\'}
+        done = ''.join('\\' + special[byte] if byte in special else chr(byte) if 32 <= byte < 127 else f'\\{byte:03o}' for byte in name.encode())
+        return f'"{done}"' if done != name else name
+    first = f'diff --git {written(f"a/{old}")} {written(f"b/{new}")}'
+    for part in re.split(r'^(?=diff --git )', diff, flags=re.M):
+        head, _, rest = part.partition('\n')
+        if head == first:
+            start = re.search(r'^@@ ', rest, re.M)
+            return rest[start.start():] if start else ''
+    return ''
+
+
+def locate(diff, side, line):
+    """(old, new, type) of one line of a file. type is new for an added line, old for a removed
+    one and None for one both sides have, which GitLab takes only with both numbers."""
+    old = new = 1
+
+    def is_it():
+        return line == (new if side == 'new' else old)
+    for row in diff.split('\n'):  # not splitlines, which also cuts at a form feed inside a line
+        hunk = re.match(r'@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@', row)
+        if hunk:
+            # An empty side names the line before it.
+            old_start, new_start = int(hunk[1]) + (hunk[2] == '0'), int(hunk[3]) + (hunk[4] == '0')
+            if line < (new_start if side == 'new' else old_start):
+                break
+            old, new = old_start, new_start
+        elif row[:1] == '+':
+            if side == 'new' and is_it():
+                return old, new, 'new'
+            new += 1
+        elif row[:1] == '-':
+            if side == 'old' and is_it():
+                return old, new, 'old'
+            old += 1
+        elif row[:1] == ' ':
+            if is_it():
+                return old, new, None
+            old, new = old + 1, new + 1
+    # Between two hunks, or after the last one: both sides are the same there.
+    away = line - (new if side == 'new' else old)
+    return old + away, new + away, None
+
+
 def person(author):
     author = author or {}
     return {'login': author.get('username'), 'bot': author.get('bot')}
@@ -174,7 +227,7 @@ class Adapter:
         self.board, self.forge = board, forge
         self.reader = forge.load('super-board-github-read.py')
         self.git = forge.load('super-board-forge-git.py').Git(self)
-        self.environment = None
+        self.environment, self.logins = None, {}
 
     def fail(self, code, message, data=None):
         raise self.forge.ForgeError(code, message, data)
@@ -203,6 +256,49 @@ class Adapter:
                 env['GITLAB_TOKEN'] = self.token()
             self.environment = env
         return self.environment
+
+    def git_login(self, cwd=None):
+        """The git options that make one command work as the bot, whatever the user has set up. Nothing
+        is saved. A CA that git knows for this address applies by itself. Without a bot: none."""
+        if not self.board.bot():
+            return []
+        if cwd not in self.logins:
+            self.logins[cwd] = self.bot_login(cwd)
+        return self.logins[cwd]
+
+    def bot_login(self, cwd):
+        self.token()
+        git, clean = self.forge.git, f'{self.url}/{self.board.repo()}.git'
+        self.check_netrc()
+        written = {url for name in ('url', 'pushurl') for url in git('config', '--get-all', f'remote.origin.{name}', cwd=cwd).splitlines()}
+
+        def goes_to(*options):
+            return {url for push in ([], ['--push']) for url in git(*options, 'remote', 'get-url', *push, '--all', 'origin', cwd=cwd).splitlines()}
+        there = goes_to()
+        if not there or not all(re.search(rf'[/:]{re.escape(self.board.repo())}(?:\.git)?/?$', url, re.I) for url in there):
+            self.fail(self.forge.CONFIG, f'origin is not {self.board.repo()}, the project of this board; the bot pushes nowhere else')
+        helper = f'!f() {{ test "$1" = get && echo username=oauth2 && printf password= && tr -d "[:space:]" < {shlex.quote(str(self.token_file()))} && echo; }}; f'
+        settings = ['credential.helper=', f'credential.{clean}.helper={helper}', f'http.{clean}.proactiveAuth=basic', f'http.{clean}.extraHeader=',
+                    *(f'url.{clean}.{name}={url}' for url in sorted(written) for name in ('insteadOf', 'pushInsteadOf'))]
+        options = [part for setting in settings for part in ('-c', setting)]
+        if goes_to(*options) != {clean}:
+            self.fail(self.forge.CONFIG, f'a url.*.insteadOf rule in your git config sends origin elsewhere than {clean}; remove it for this address')
+        return options
+
+    def check_netrc(self):
+        """Before 2.46 git cannot be told to skip .netrc, and would push as whoever it names."""
+        version = re.search(r'(\d+)\.(\d+)', self.forge.git('--version'))
+        if version and (int(version[1]), int(version[2])) >= (2, 46):
+            return
+        for path in (Path.home() / '.netrc', Path.home() / '_netrc'):
+            try:
+                words = path.read_text(encoding='utf-8', errors='replace').split()
+            except OSError:
+                continue
+            host = urlsplit(self.url).hostname
+            if 'default' in words or any(pair == ('machine', host) for pair in zip(words, words[1:])):
+                self.fail(self.forge.CONFIG, f'{path} has a login for {host}, and this git would push with it instead of the bot\'s: '
+                          'update git to 2.46 or newer, or remove that entry')
 
     def token_file(self):
         """The bot's token, one file per project, outside the repo."""
@@ -852,8 +948,10 @@ class Adapter:
     def read_diff(self, number, meta=None):
         meta = meta or self.read_change(number, files=True)
         # The JSON list of diffs leaves some files empty without saying so; the raw text does not.
-        text = self.get(f'{self.path()}/merge_requests/{number}/raw_diffs')[0].text
-        return self.reader.validate(text, 'diff', meta)
+        return self.reader.validate(self.read_raw_diff(number), 'diff', meta)
+
+    def read_raw_diff(self, number):
+        return self.get(f'{self.path()}/merge_requests/{number}/raw_diffs')[0].text
 
     def change_diff(self, args):
         meta = None
@@ -866,8 +964,122 @@ class Adapter:
         return self.read('diff', args.number, meta)
 
     def change_body(self, args):
+        if args.body_file is not None:
+            self.edit_change(args.number, {'description': self.plain(self.text_of(args.body_file))}, 'Body update')
+            return None
         change = self.read('change', args.number)
         return {name: change[name] for name in ('headRefOid', 'body')}
+
+    def edit_change(self, number, data, what):
+        return self.write('PUT', f'{self.path()}/merge_requests/{number}', data, f'{what} outcome unknown for !{number}; read it before retrying')
+
+    def change_create(self, args):
+        """Never glab mr create: it reads the checkout's remotes, and stops at an SSH one on another port."""
+        head = args.head or self.forge.git('symbolic-ref', '-q', '--short', 'HEAD')
+        if not head:
+            self.fail(self.forge.USAGE, 'no branch is checked out here (detached HEAD); name one with --head')
+        data = {'title': f'Draft: {DRAFT.sub("", args.title)}' if args.draft else args.title,
+                'description': self.plain(self.text_of(args.body_file)), 'labels': self.routing(args.label),
+                'source_branch': head, 'target_branch': args.base or self.read('project')['defaultBranchRef']['name']}
+        made = self.write('POST', f'{self.path()}/merge_requests', data, f'Outcome unknown for opening "{args.title}"; look for it before retrying')
+        return {'number': made['iid'], 'ref': f'!{made["iid"]}', 'url': made['web_url']}
+
+    def read_draft(self, number):
+        change = self.one(f'{self.path()}/merge_requests/{number}')
+        return change['title'], change['draft']
+
+    def change_ready(self, args):
+        title, draft = self.read('draft', args.number)
+        if draft and self.edit_change(args.number, {'title': DRAFT.sub('', title)}, 'Draft state')['draft']:
+            self.fail(self.forge.REFUSED, f'GitLab still takes !{args.number} for a draft')
+
+    def change_comment(self, args):
+        return self.comment('merge_requests', args, f'Comment outcome unknown for !{args.number}; inspect before retrying')
+
+    def change_note(self, args):
+        unknown = f'Note outcome unknown for !{args.number}; read change threads before retrying'
+        text, path = self.plain(self.text_of(args.body_file)), f'{self.path()}/merge_requests/{args.number}'
+        if args.edit:
+            made = self.write('PUT', f'{path}/notes/{args.edit}', {'body': text}, unknown)
+        elif not args.path or not args.sha:
+            self.fail(self.forge.USAGE, 'a new note needs --path and --sha')
+        elif args.start_line and not args.line:
+            self.fail(self.forge.USAGE, '--start-line needs --line')
+        else:
+            position = self.position(args)
+            try:
+                made = self.deliver(['-X', 'POST', f'{path}/discussions'], {'body': text, 'position': position})['notes'][0]
+            except Unclear as problem:
+                made = self.note_like(args.number, text, position) or self.unclear(problem, unknown)
+            except self.forge.ForgeError as error:
+                if 'line_code' in str(error):  # no such line, or a file name GitLab cannot handle
+                    self.fail(error.code, f'GitLab cannot place a note on line {args.line} of {args.path}; leave out --line to note the whole file')
+                raise
+        return {'id': made['id'], 'url': f'{self.url}/{self.board.repo()}/-/merge_requests/{args.number}#note_{made["id"]}'}
+
+    def note_like(self, number, text, position):
+        """The note GitLab saved although it answered 500. It does that to every note on lines when
+        one file of the change has both a space and a letter like é in its name."""
+        try:
+            notes = [note for discussion in self.attempt('discussions', (number,)) for note in discussion['notes']]
+        except Problem:
+            return None
+        where = ('new_path', 'new_line', 'old_line', 'head_sha')
+        return next((note for note in reversed(notes) if note['body'].strip() == text.strip() and note.get('position')
+                     and all(note['position'].get(name) == position.get(name) for name in where)), None)
+
+    def read_discussions(self, number):
+        return self.many(f'{self.path()}/merge_requests/{number}/discussions')
+
+    def read_versions(self, number):
+        return self.many(f'{self.path()}/merge_requests/{number}/versions')
+
+    def read_version(self, number, version):
+        return self.one(f'{self.path()}/merge_requests/{number}/versions/{version}')['diffs']
+
+    def position(self, args):
+        """Where a note hangs, in GitLab's terms."""
+        for _ in range(15):
+            newest = (self.read('versions', args.number) or [{'head_commit_sha': None}])[0]
+            if newest['head_commit_sha'] == args.sha or self.board.best_effort:
+                break
+            time.sleep(self.pace() * 2)  # after a push GitLab works the diff out in the background
+        if newest['head_commit_sha'] != args.sha:
+            self.fail(self.forge.REFUSED, f'commit {args.sha} is not the head of !{args.number}: its newest diff is of {newest["head_commit_sha"]}')
+        # GitLab takes a note on any path, also one that is not there.
+        file = next((file for file in self.read('version', args.number, newest['id']) if args.path in (file['new_path'], file['old_path'])), None)
+        if not file:
+            self.fail(self.forge.REFUSED, f'!{args.number} does not change {args.path}')
+        position = {**{f'{name}_sha': newest[f'{name}_commit_sha'] for name in ('base', 'start', 'head')},
+                    'position_type': 'text' if args.line else 'file', 'old_path': file['old_path'], 'new_path': file['new_path']}
+        if not args.line:
+            return position
+        # The lines in the JSON of a version can all be empty, without a word; the raw text is complete.
+        lines_of = part_of(self.read('raw_diff', args.number), file['old_path'], file['new_path'])
+        if not lines_of:
+            self.fail(self.forge.REFUSED, f'!{args.number} changes no lines of {args.path}; leave out --line to note the whole file')
+
+        def point(line):
+            old, new, kind = locate(lines_of, args.side, line)
+            lines = {**({'old_line': old} if kind != 'new' else {}), **({'new_line': new} if kind != 'old' else {})}
+            return lines, {'line_code': f'{hashlib.sha1(file["new_path"].encode()).hexdigest()}_{old}_{new}', 'type': kind, **lines}
+        lines, end = point(args.line)
+        position.update(lines)
+        if args.start_line:
+            position['line_range'] = {'start': point(args.start_line)[1], 'end': end}
+        return position
+
+    def change_resolve(self, args):
+        path = f'{self.path()}/merge_requests/{args.number}/discussions/{quote(args.thread, safe="")}'
+        done = self.write('PUT', path, {'resolved': True}, f'Resolve outcome unknown for thread {args.thread}; read change threads before retrying')
+        if not all(note['resolved'] for note in done['notes'] if note['resolvable']):
+            self.fail(self.forge.REFUSED, f'GitLab answered yes, but thread {args.thread} is not resolved')
+
+    def change_push(self, args):
+        return self.git.push(args.worktree)
+
+    def change_prune(self, args):
+        return self.git.prune(args.branches)
 
     def bots(self, authors):
         """{user id: is it a bot}. A note's author does not say."""
@@ -880,7 +1092,7 @@ class Adapter:
 
     def read_threads(self, number):
         discussions = [[note for note in discussion['notes'] if note['resolvable']] and discussion
-                       for discussion in self.many(f'{self.path()}/merge_requests/{number}/discussions')]
+                       for discussion in self.read_discussions(number)]
         discussions = [discussion for discussion in discussions if discussion]
         bots = self.bots([note['author'] for discussion in discussions for note in discussion['notes']]) if discussions else {}
         page = f'{self.url}/{self.board.repo()}/-/merge_requests/{number}'

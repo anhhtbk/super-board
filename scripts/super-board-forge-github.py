@@ -694,6 +694,10 @@ class Adapter:
             cursor = found['pageInfo']['endCursor']
         return {'truncated': len(changes) >= args.max, 'changes': changes[:args.max]}
 
+    def git_login(self, cwd=None):
+        """git works as whoever it is logged in as, bot or not."""
+        return []
+
     def change_push(self, args):
         return self.git.push(args.worktree)
 

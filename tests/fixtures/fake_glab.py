@@ -3,8 +3,10 @@
 and answers in the shapes a real GitLab CE 19.7 gave. Anything it does not know is an
 error, never an empty success: a new call must be tried on a real GitLab first.
 
+A change's lines are the places GitLab takes a note at: {path: [[old or null, new or null], ...]}.
+
 State: url, me (who is logged in, null: nobody), users {name: {id, bot, level}}, project
-{path, default_branch, renamed_from}, labels, boards, issues, changes, faults. A fault is
+{path, default_branch, renamed_from}, labels, boards, issues, changes, branches [names], faults. A fault is
 {match, writes, times, after, set, down | status, headers, body, stderr}: match is text in
 "METHOD path data", writes takes only writes, times how many calls it takes (absent: all).
 after: GitLab does the call first, then the fault strikes. set: what another agent does to
@@ -32,11 +34,11 @@ def issue(number, title='', **more):
 
 def change(number, title='', **more):
     return {'iid': number, 'title': title, 'description': None, 'state': 'opened', 'labels': [], 'source_branch': f'b{number}', 'target_branch': 'main',
-            'sha': None, 'merge_commit_sha': None, 'squash_commit_sha': None, 'merged_at': None, 'author': 'ann', 'notes': [], 'diff': '', 'files': [], **more}
+            'sha': None, 'draft': False, 'merge_commit_sha': None, 'squash_commit_sha': None, 'merged_at': None, 'author': 'ann', 'notes': [], 'diff': '', 'files': [], 'lines': {}, **more}
 
 
 def world(**more):
-    return {'url': 'https://gitlab.example.com', 'me': 'robot', 'labels': [], 'boards': [], 'issues': [], 'changes': [], 'faults': [],
+    return {'url': 'https://gitlab.example.com', 'me': 'robot', 'labels': [], 'boards': [], 'issues': [], 'changes': [], 'branches': [], 'faults': [],
             'users': {'ann': {'id': 1, 'bot': False, 'level': 30}, 'robot': {'id': 2, 'bot': True, 'level': 30}},
             'project': {'path': 'group/team/app', 'default_branch': 'main'}, **more}
 
@@ -106,13 +108,17 @@ class Rest:
         return {**shown, 'id': 1000 + found['iid'], 'web_url': self.link('work_items', found['iid']), 'assignees': [self.author(name) for name in found['assignees']]}
 
     def change(self, found):
-        shown = {name: value for name, value in found.items() if name not in ('notes', 'diff', 'files')}
+        shown = {name: value for name, value in found.items() if name not in ('notes', 'diff', 'files', 'lines')}
         return {**shown, 'id': 2000 + found['iid'], 'web_url': self.link('merge_requests', found['iid']), 'author': self.author(found['author'])}
 
     def note(self, found):
         shown = {**found, 'author': self.author(found['author'])}
         shown.pop('discussion')
         return shown if found['position'] else {name: value for name, value in shown.items() if name != 'position'}
+
+    def version(self, entry):
+        """The newest diff of a change. Its own file list can hold no lines at all, as GitLab's can."""
+        return {'id': 70 + entry['iid'], 'head_commit_sha': entry['sha'], 'base_commit_sha': 'e' * 40, 'start_commit_sha': 'f' * 40}
 
     def board(self, found):
         return {'id': found['id'], 'name': found['name'], 'lists': [{'id': number, 'label': {'name': name}} for number, name in enumerate(found['lists'])]}
@@ -190,16 +196,54 @@ class Rest:
             if event:
                 entry['state'] = {'close': 'closed'}[event]
             answer(200, self.issue(entry))
-        if found := re.fullmatch(r'issues/(\d+)/notes(?:/(\d+))?', rest):
-            entry = item(state['issues'], found[1])
+        if (method, rest) == ('POST', 'merge_requests'):
+            title, text, labels, head, base = take('title', 'description', 'labels', 'source_branch', 'target_branch')
+            if head not in state['branches']:
+                raise Refused(400, {'source_branch': ['does not exist']})
+            if any((entry['source_branch'], entry['state']) == (head, 'opened') for entry in state['changes']):
+                raise Refused(409, ['Another open merge request already exists for this source branch'])
+            entry = change(max([found['iid'] for found in state['changes']], default=0) + 1, title, description=text, source_branch=head,
+                           target_branch=base, author=state['me'], draft=title.startswith('Draft: '), labels=[label for label in labels.split(',') if label])
+            state['changes'].append(entry)
+            answer(201, self.change(entry))
+        if method == 'PUT' and (found := re.fullmatch(r'merge_requests/(\d+)', rest)):
+            entry = item(state['changes'], found[1])
+            title, text = take('title', 'description')
+            entry.update({name: value for name, value in (('title', title), ('description', text)) if value is not None})
+            entry['draft'] = bool(re.match(r'draft:|\[draft\]|\(draft\)', entry['title'], re.I))
+            answer(200, self.change(entry))
+        if method == 'POST' and (found := re.fullmatch(r'merge_requests/(\d+)/discussions', rest)):
+            entry = item(state['changes'], found[1])
+            text, place = take('body', 'position')
+            version = self.version(entry)
+            if any(place[f'{name}_sha'] != version[f'{name}_commit_sha'] for name in ('base', 'start', 'head')):
+                unknown(f'a note on {place}')
+            if place['position_type'] == 'text' and [place.get('old_line'), place.get('new_line')] not in entry['lines'].get(place['new_path'], []):
+                raise Refused(400, 'Note {:line_code=>["can\'t be blank", "must be a valid line code"]}')
+            made = note(max([old['id'] for old in entry['notes']], default=0) + 1, text, state['me'], resolvable=True,
+                        position={'old_line': None, 'new_line': None, 'line_range': None, **place})
+            entry['notes'].append(made)
+            answer(201, {'id': made['discussion'], 'notes': [self.note(made)]})
+        if method == 'PUT' and (found := re.fullmatch(r'merge_requests/(\d+)/discussions/([^/]+)', rest)):
+            [resolved] = take('resolved')
+            notes = [old for old in item(state['changes'], found[1])['notes'] if old['discussion'] == unquote(found[2])]
+            if not notes:
+                raise Refused(404, '404 Discussion Not Found')
+            if not notes[0]['resolvable']:
+                raise Refused(403, '403 Forbidden')
+            for old in notes:
+                old['resolved'] = resolved
+            answer(200, {'id': found[2], 'notes': [self.note(old) for old in notes]})
+        if found := re.fullmatch(r'(issues|merge_requests)/(\d+)/notes(?:/(\d+))?', rest):
+            entry = item(state['issues' if found[1] == 'issues' else 'changes'], found[2])
             [text] = take('body')
-            if (method, found[2]) == ('POST', None):
+            if (method, found[3]) == ('POST', None):
                 made = note(max([old['id'] for old in entry['notes']], default=0) + 1, text, state['me'])
                 entry['notes'].append(made)
                 answer(201, self.note(made))
-            if method == 'PUT' and found[2]:
+            if method == 'PUT' and found[3]:
                 for old in entry['notes']:
-                    if old['id'] == int(found[2]):
+                    if old['id'] == int(found[3]):
                         old['body'] = text
                         answer(200, self.note(old))
                 raise Refused(404, '404 Not found')
@@ -232,6 +276,14 @@ class Rest:
             wanted, order, _, _ = self.take('state', 'order_by', 'sort', 'scope')
             entries = sorted(newest(state['changes']), key=lambda entry: entry['merged_at'] or '', reverse=True) if order == 'merged_at' else newest(state['changes'])
             self.page([self.change(entry) for entry in entries if wanted in (None, 'all', entry['state'])])
+        if found := re.fullmatch(r'merge_requests/(\d+)/versions(?:/(\d+))?', rest):
+            entry = item(state['changes'], found[1])
+            version = self.version(entry)
+            if not found[2]:
+                self.page([version] if entry['sha'] else [])
+            names = re.findall(r'^diff --git "?a/(.*?)"? "?b/(.*?)"?$', entry['diff'], re.M)
+            names = [[re.sub(r'((?:\\\d{3})+)', lambda run: bytes(int(byte, 8) for byte in run[1].split('\\')[1:]).decode(), name) for name in pair] for pair in names]
+            answer(200, {**version, 'diffs': [{'old_path': old, 'new_path': new, 'diff': ''} for old, new in names]})
         one = re.fullmatch(r'(issues|merge_requests)/(\d+)(?:/(\w+))?', rest)
         if not one:
             unknown(path)
