@@ -1,0 +1,70 @@
+"""Shared setup for the forge tests: a throwaway repo, a fake gh, no network."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+FORGE = ROOT / 'scripts/super-board-forge.py'
+REMOTE = 'https://github.com/acme/app'
+
+
+class ForgeCase(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.temp = Path(temp.name).resolve()
+        self.root = self.temp / 'repo'
+        self.root.mkdir()
+        self.log, self.rules_file, self.halt = (self.temp / name for name in ('calls', 'rules.json', 'halt.json'))
+        self.bin = self.temp / 'bin'
+        self.bin.mkdir()
+        (self.bin / 'gh').write_text(f'#!/bin/sh\nexec "{sys.executable}" "{ROOT}/tests/fixtures/fake_gh.py" "$@"\n')
+        (self.bin / 'gh').chmod(0o755)
+        self.env = {key: value for key, value in os.environ.items()
+                    if not key.startswith(('SB_', 'SUPER_', 'BUILD_LOOP_', 'GH_', 'GIT_'))}
+        self.env.update(PATH=f'{self.bin}{os.pathsep}{os.environ["PATH"]}', FAKE_GH_LOG=str(self.log),
+                        FAKE_GH_RULES=str(self.rules_file), SB_GITHUB_HALT_FILE=str(self.halt),
+                        SB_GITHUB_RETRY_DELAY='0', PYTHONDONTWRITEBYTECODE='1')
+        self.rules()
+        self.run_cmd('git', 'init', '-q', '-b', 'main', check=True)
+        self.run_cmd('git', 'remote', 'add', 'origin', REMOTE, check=True)
+
+    def run_cmd(self, *command, check=False, **options):
+        result = subprocess.run([str(part) for part in command], text=True, capture_output=True,
+                                env=options.pop('env', self.env), cwd=options.pop('cwd', self.root), **options)
+        if check and result.returncode:
+            self.fail(f'{command}: {result.stdout}{result.stderr}')
+        return result
+
+    def forge(self, *args, **options):
+        return self.run_cmd(sys.executable, FORGE, *args, **options)
+
+    def data(self, *args, **options):
+        result = self.forge(*args, **options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def rules(self, *rules):
+        self.rules_file.write_text(json.dumps(rules), encoding='utf-8')
+
+    def calls(self):
+        """Every gh call since the last look, as argument lists."""
+        if not self.log.exists():
+            return []
+        lines = self.log.read_text(encoding='utf-8').splitlines()
+        self.log.unlink()
+        return [json.loads(line) for line in lines]
+
+    def config(self, name, root=None, **config):
+        path = (root or self.root) / '.claude/super-board/configs' / f'{name}.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(config), encoding='utf-8')
+        return path
+
+    def assertExit(self, code, result, text=''):
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        self.assertIn(text, result.stdout + result.stderr)

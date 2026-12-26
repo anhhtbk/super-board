@@ -72,7 +72,7 @@ The interface every super-board script, skill and hook uses to reach a forge (Gi
 | Issue | `number title body url state stateReason labels comments assignees closed` |
 | Change | `number ref title body url state labels comments headRefName headRefOid baseRefName mergeCommit files additions deletions changedFiles` |
 | Repo | `nameWithOwner owner defaultBranchRef` |
-| Card | the issue's `number title url labels`, plus `status` (the column) |
+| Card | the issue's `number title url labels assignees`, plus `type` (`Issue` or `PullRequest`), `status` (the column) and `id` (the card's own id; opaque). GitHub returns `assignees: null`, because today's query does not read it; GitLab returns `id: null` |
 
 - States are `OPEN`, `CLOSED` and, for changes, `MERGED`.
 - `stateReason` is `COMPLETED`, `NOT_PLANNED`, `REOPENED` or `null`.

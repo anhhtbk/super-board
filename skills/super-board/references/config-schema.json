@@ -13,6 +13,11 @@
   // E.g. "staging QA" or "admin build pipeline".
   "description": "<short scannable label, e.g. 'staging QA' or 'admin build pipeline'>",
 
+  // Where the board lives: "github" | "gitlab". Absent means "github", always; any
+  // other value stops with exit 66. GitLab is not fully supported yet: every command
+  // refuses it for now. Never worked out from the git remote at run time.
+  "forge": "github",
+
   "project": {
     "owner": "<github-owner>",
     "title": "<project title on GitHub>",

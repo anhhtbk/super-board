@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""One command for every forge a board can live on. Spec: docs/adr/0001.
+
+    super-board-forge.py <noun> <verb> [arguments] [--config <cfg>] [--repo <name>]
+                         [--fields a,b] [--best-effort]
+
+The verb comes before any flag, so a permission rule can match it. Output is JSON
+with GitHub's field names; data a forge does not have is null. There is no raw API
+verb: a missing operation becomes a new verb, added when a caller needs it.
+
+Verbs
+  repo get                    the repo this board uses; --live asks the forge itself
+  run check                   exit 79 when the run is halted
+  run halt <reason>           write the halt file (always exits 79)
+  run resume                  clear it after the check its reason needs
+  run guard [min]             check before a burst of calls (GitHub: may wait for quota)
+  run quota                   the gh-quota-on-exit line, copied as is into a handoff
+
+Which board: --config, else .claude/super-board/active, else configs/*.json when they
+all name the same forge and repo. No config at all means GitHub and the origin remote.
+
+--best-effort: one try, never checks or writes the halt file, never waits.
+
+Exit: 0 done · 3 not found · 11 claim lost · 64 called wrongly, nothing sent ·
+      66 config · 69 the forge refused · 79 halted: stop calling the forge
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from types import SimpleNamespace
+
+NOT_FOUND, CLAIM_LOST, USAGE, CONFIG, REFUSED, HALTED = 3, 11, 64, 66, 69, 79
+FORGES = ('github', 'gitlab')
+ADAPTERS = {'github': 'super-board-forge-github.py'}
+STATE = Path('.claude/super-board')
+
+# The whole data contract: a name outside its set exits 64.
+FIELDS = {
+    'repo': ('nameWithOwner', 'owner', 'defaultBranchRef'),
+}
+
+
+class ForgeError(Exception):
+    """A verb that did not succeed. `data` is printed as JSON when present."""
+
+    def __init__(self, code, message='', data=None):
+        super().__init__(message)
+        self.code, self.data = code, data
+
+
+def load(name):
+    """Import a script that sits beside this one (their names have dashes)."""
+    path = Path(__file__).resolve().with_name(name)
+    spec = importlib.util.spec_from_file_location(path.stem.replace('-', '_'), path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# ── which board ─────────────────────────────────────────────────────────
+
+def git(*args, cwd=None):
+    try:
+        result = subprocess.run(['git', *args], capture_output=True, text=True, timeout=30, cwd=cwd)
+    except (OSError, subprocess.SubprocessError):
+        return ''
+    return result.stdout.strip() if result.returncode == 0 else ''
+
+
+def github_name(remote):
+    """owner/name from any way of writing a github.com remote, else ''."""
+    text = re.sub(r'^(?:https?://(?:[^@/]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)', '', (remote or '').strip())
+    text = re.sub(r'\.git$', '', text.rstrip('/'))
+    return text if re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', text) else ''
+
+
+def read_config(path):
+    """Parse one config. Read once: the path may be a pipe."""
+    try:
+        config = json.loads(Path(path).read_text(encoding='utf-8'))
+    except OSError:
+        raise ForgeError(CONFIG, f'config not found: {path}') from None
+    except ValueError as error:
+        raise ForgeError(CONFIG, f'config is not valid JSON: {path}: {error}') from None
+    if not isinstance(config, dict):
+        raise ForgeError(CONFIG, f'config is not a JSON object: {path}')
+    if config.get('forge', 'github') not in FORGES:
+        raise ForgeError(CONFIG, f'{path}: "forge" is {config["forge"]!r}; use "github" or "gitlab"')
+    return config
+
+
+def forge_of(config):
+    return config.get('forge', 'github')
+
+
+def board_key(config):
+    """The forge and repo a config names."""
+    if forge_of(config) == 'gitlab':
+        block = config.get('gitlab') or {}
+        return 'gitlab', str(block.get('url', '')).rstrip('/'), block.get('project')
+    remote = (config.get('repo') or {}).get('remote')
+    return 'github', (github_name(remote) or remote or '').lower()
+
+
+def find_config(explicit=None, root=None):
+    """The config to use, or {} when the project has none."""
+    if explicit:
+        return read_config(explicit)
+    root = Path(root or git('rev-parse', '--show-toplevel') or '.')
+    active = root / STATE / 'active'
+    if active.is_file():
+        return read_config(root / STATE / 'configs' / f'{active.read_text(encoding="utf-8").strip()}.json')
+    paths = sorted((root / STATE / 'configs').glob('*.json'))
+    configs = [read_config(path) for path in paths]
+    if len({board_key(config) for config in configs}) > 1:
+        raise ForgeError(CONFIG, 'several boards are configured ('
+                         + ', '.join(path.stem for path in paths) + '); pass --config <file>')
+    if len({json.dumps(config.get('project'), sort_keys=True) for config in configs}) > 1:
+        # Same repo, two GitHub projects: enough for a repo or a change, not for a card.
+        return {**configs[0], 'project': None}
+    return configs[0] if configs else {}
+
+
+def on_gitlab(explicit=None):
+    """True only when the board is certainly a GitLab one. The GitHub helpers ask
+    this to refuse; a config problem is not theirs to report."""
+    try:
+        return forge_of(find_config(explicit)) == 'gitlab'
+    except ForgeError:
+        return False
+
+
+class Board:
+    """What an adapter needs to know about the call."""
+
+    def __init__(self, config=None, repo=None, best_effort=False):
+        self.config = find_config(config)
+        self.forge = forge_of(self.config)
+        self.repo_override = repo
+        self.best_effort = best_effort
+        path = (self.config.get('repo') or {}).get('path') or ''
+        # One halt file per checkout, also when --config points at another one.
+        if config and os.path.isabs(path) and os.path.isdir(path):
+            os.environ.setdefault('SB_REPO_PATH', path)
+
+    def repo(self):
+        """The one remote parser: --repo, the config, then origin. 66 when none names a repo."""
+        if self.repo_override:
+            return self.repo_override
+        remote = (self.config.get('repo') or {}).get('remote') or git('remote', 'get-url', 'origin')
+        name = github_name(remote)
+        if not name:
+            raise ForgeError(CONFIG, f'cannot tell which repo this is (remote: {remote or "none"}); '
+                             'run /super-board onboard, or pass --config')
+        return name
+
+
+def adapter(board):
+    if board.forge not in ADAPTERS:
+        raise ForgeError(CONFIG, f'"forge": "{board.forge}" is not fully supported yet')
+    return load(ADAPTERS[board.forge]).Adapter(board, SimpleNamespace(**globals()))
+
+
+# ── verbs ───────────────────────────────────────────────────────────────
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ForgeError(USAGE, f'{self.prog}: {message}')
+
+
+def positive(text):
+    if not re.fullmatch(r'[0-9]+', text):
+        raise argparse.ArgumentTypeError(f'{text!r} is not a number')
+    return int(text)
+
+
+def pick(kind, fields, data):
+    """Only the asked-for fields, each present, null when the forge has none."""
+    if isinstance(data, list):
+        return [pick(kind, fields, item) for item in data]
+    return {name: data.get(name) for name in fields}
+
+
+# verb: (object whose fields it returns or None, takes --best-effort, arguments)
+VERBS = {
+    'repo get': ('repo', True, [(('--live',), {'action': 'store_true'})]),
+    'run check': (None, False, []),
+    'run halt': (None, False, [(('reason',), {})]),
+    'run resume': (None, False, [(('--kind',), {}), (('--meta',), {}), (('replacement',), {'nargs': '*'})]),
+    'run guard': (None, True, [(('min',), {'nargs': '?', 'type': positive, 'default': 200})]),
+    'run quota': (None, True, []),
+}
+
+
+def parse(argv):
+    name = ' '.join(argv[:2])
+    if name not in VERBS:
+        raise ForgeError(USAGE, f'unknown verb: {name or "(none)"}. The verb comes first; known: ' + ', '.join(sorted(VERBS)))
+    kind, best_effort, arguments = VERBS[name]
+    parser = Parser(prog=f'super-board-forge.py {name}', add_help=False, allow_abbrev=False)
+    parser.add_argument('--config')
+    parser.add_argument('--repo')
+    parser.add_argument('--best-effort', action='store_true')
+    parser.add_argument('--fields')
+    for flags, options in arguments:
+        parser.add_argument(*flags, **options)
+    args = parser.parse_args(argv[2:])
+    if args.best_effort and not best_effort:
+        raise ForgeError(USAGE, f'{name} does not take --best-effort')
+    if args.fields is not None:
+        args.fields = args.fields.split(',')
+        unknown = [field for field in args.fields if field not in FIELDS.get(kind, ())]
+        if unknown:
+            raise ForgeError(USAGE, f'{name} has no field {", ".join(unknown)}; '
+                             + (f'fields: {" ".join(FIELDS[kind])}' if kind else 'it returns no fields'))
+    elif kind:
+        args.fields = list(FIELDS[kind])
+    return name, kind, args
+
+
+def call(*argv):
+    """Run one verb and return its data. Raises ForgeError. For Python callers."""
+    name, kind, args = parse(list(argv))
+    board = Board(args.config, args.repo, args.best_effort)
+    data = getattr(adapter(board), name.replace(' ', '_'))(args)
+    return pick(kind, args.fields, data) if kind else data
+
+
+def main(argv):
+    if argv and argv[0] in ('-h', '--help'):
+        print(__doc__.strip())
+        return 0
+    try:
+        data = call(*argv)
+    except ForgeError as error:
+        if error.data is not None:
+            print(json.dumps(error.data, ensure_ascii=False))
+        if str(error):
+            print(f'[forge] {error}', file=sys.stderr)
+        return error.code
+    if isinstance(data, str):
+        print(data)
+    elif data is not None:
+        print(json.dumps(data, ensure_ascii=False))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

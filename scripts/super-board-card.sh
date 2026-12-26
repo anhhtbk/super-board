@@ -60,6 +60,11 @@ shift
 if [ -n "$CONFIG" ]; then
   [ -r "$CONFIG" ] || { echo "config not found: $CONFIG" >&2; exit 66; }
   CJ=$(cat "$CONFIG")
+  # Inside of the GitHub adapter: a GitLab board has no project to move cards on.
+  if [ "$(echo "$CJ" | jq -r '.forge // "github"')" = gitlab ]; then
+    case "$VERB" in move|status) FORGE_VERB="card $VERB" ;; *) FORGE_VERB="card list" ;; esac
+    echo "this is a GitLab board: use super-board-forge.py $FORGE_VERB" >&2; exit 64
+  fi
   [ -n "$OWNER" ]  || OWNER=$(echo "$CJ" | jq -r '.project.owner // ""')
   [ -n "$NUMBER" ] || NUMBER=$(echo "$CJ" | jq -r '.project.number // ""')
   [ -n "$REPO" ]   || REPO=$(echo "$CJ" | jq -r '.repo.remote // ""')

@@ -13,6 +13,7 @@ whose commands are fixed set SB_GITHUB_READ_STRICT=1 to keep halting on it.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -366,6 +367,17 @@ def read(args, kind='json', meta=None, recovering=False):
     halt(f'{last}; stopped after 3 failed attempts', 3, operation)
 
 
+def gitlab_board():
+    """This helper is the inside of the GitHub adapter; a GitLab board must not reach gh."""
+    path = Path(__file__).resolve().with_name('super-board-forge.py')
+    if not path.is_file():
+        return False
+    spec = importlib.util.spec_from_file_location('super_board_forge', path)
+    forge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(forge)
+    return forge.on_gitlab()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--kind', choices=('json','scalar','issue-number','head','state','diff','metadata','items','issues','issue-history','quota','projects','project','fields','status-field','permission','comments','approval','merge-state','body','dedupe','prs-open','prs-merged','issues-closed','issue','object','array'))
@@ -376,6 +388,11 @@ def main():
     parser.add_argument('--resume', action='store_true')
     parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    if gitlab_board():
+        verb = ('run check' if args.check else 'run halt' if args.halt else 'run resume' if args.resume
+                else 'issue history' if args.issue_history else '<noun> <verb>')
+        print(f'[github-read] this is a GitLab board: use super-board-forge.py {verb}', file=sys.stderr)
+        return 64
     command = args.command[1:] if args.command[:1] == ['--'] else args.command
     try:
         if args.halt:
