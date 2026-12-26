@@ -48,9 +48,6 @@ NAMED = [
     ('hooks/cleanup-wt.py', 'git push origin <sha>:refs/heads/<name>'),
 ]
 NOT_MOVED = {
-    'scripts/super-board-approval.py': 'B4, second part',
-    'scripts/super-board-merge-gate.sh': 'B4, second part',
-    'scripts/super-board-merge-policy.py': 'B4, second part',
     'scripts/super-board-codex-wave.sh': 'B5',
     'scripts/super-board-lane.sh': 'B5',
     'workflows/super-board-wave.js': 'B5',

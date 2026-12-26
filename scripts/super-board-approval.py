@@ -2,7 +2,7 @@
 """Read-only, head-bound human approval shared by the planner and merge gate.
 
 A trusted request pins the code and human steps BEFORE a human replies `done`.
-Labels only describe UI state. They never authorize a merge. No GitHub writes.
+Labels only describe UI state. They never authorize a merge. No writes to the forge.
 """
 from __future__ import annotations
 
@@ -15,23 +15,17 @@ import json
 import re
 import subprocess
 import sys
+from types import SimpleNamespace
 
-_reader_spec = importlib.util.spec_from_file_location("github_read", Path(__file__).with_name("super-board-github-read.py"))
-github_read = importlib.util.module_from_spec(_reader_spec)
-_reader_spec.loader.exec_module(github_read)
+_spec = importlib.util.spec_from_file_location("forge", Path(__file__).with_name("super-board-forge.py"))
+forge = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(forge)
 
 PREFIX = "approval-request: "
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 SCOPE = re.compile(r"[0-9a-f]{64}\Z")
 BLOCK = re.compile(r"Reason tag:[^\n]*🙋|^approval-request:", re.M)
 DONE = re.compile(r"\s*done[.!]?\s*\Z", re.I)
-# GitHub's closing keywords: KEYWORD[:] #N or KEYWORD[:] owner/repo#N.
-CLOSES = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+([\w.-]+/[\w.-]+)?#(\d+)\b", re.I)
-
-
-def body_links(body, repo):
-    """Same-repo issues a PR body closes; other-repo references are ignored."""
-    return {int(n) for other, n in CLOSES.findall(body) if not other or other.lower() == repo}
 
 
 def scope_for(plan):
@@ -134,74 +128,44 @@ def validate(comments, expected, permission):
 
 
 class GitHub:
-    def __init__(self, repo):
+    """The evidence of one repository. An answer that is refused or incomplete is a
+    ValueError, which never approves; a halted run stays a ForgeError."""
+
+    read = None  # tests set it to answer in the forge's place
+
+    def __init__(self, repo, config=None):
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
             raise ValueError("missing or invalid repository")
         self.repo = repo.lower()
+        self.adapter = forge.connect(config, self.repo)
         self.permissions = {}
 
-    @staticmethod
-    def read(*args):
-        kind = ("approval" if "graphql" in args else "comments" if "--paginate" in args
-                else "permission" if args[-1].endswith("/permission") else "json")
-        return github_read.read(list(args), kind)[1]
+    def ask(self, verb, **arguments):
+        if self.read:
+            self.adapter.read = lambda args, kind="json", meta=None: (None, self.read(*args))
+        try:
+            return getattr(self.adapter, verb)(SimpleNamespace(**arguments))
+        except forge.ForgeError as error:
+            if error.code == forge.HALTED:
+                raise
+            raise ValueError(str(error)) from None
 
     def permission(self, login):
         if not re.fullmatch(r"[A-Za-z0-9_-]+(?:\[bot\])?", login):
             return None
         if login not in self.permissions:
-            value = self.read("api", f"repos/{self.repo}/collaborators/{login}/permission")
-            self.permissions[login] = value.get("permission")
+            self.permissions[login] = self.ask("user_permission", login=login)["permission"]
         return self.permissions[login]
 
     def comments(self, number):
-        pages = self.read("api", "--paginate", "--slurp",
-                          f"repos/{self.repo}/issues/{number}/comments?per_page=100")
-        if not isinstance(pages, list) or not pages or any(not isinstance(p, list) for p in pages):
-            raise ValueError("unreadable comments")
-        if any(not isinstance(c, dict) for page in pages for c in page):
-            raise ValueError("unreadable comment")
-        return [dict(comment, source=number) for page in pages for comment in page]
+        return [dict(comment, source=number) for comment in self.ask("issue_comments", number=number)]
 
     def pr(self, number):
-        # Paginate linked issues too: an omitted newer request must never make
-        # an older approval authoritative. Remote-repository links are ignored.
-        # GitHub fills closingIssuesReferences only for PRs into the default
-        # branch, so a PR into another base takes its body's closing keywords,
-        # read in this same head-pinned snapshot.
-        query = '''query($owner:String!,$repo:String!,$pr:Int!,$endCursor:String){
-          repository(owner:$owner,name:$repo){defaultBranchRef{name}
-            pullRequest(number:$pr){headRefOid state baseRefName body
-            closingIssuesReferences(first:100,after:$endCursor){
-              pageInfo{hasNextPage endCursor} nodes{number repository{nameWithOwner}}
-            }}}}'''
-        owner, name = self.repo.split("/")
-        pages = self.read("api", "graphql", "--paginate", "--slurp", "-f", f"query={query}",
-                          "-F", f"owner={owner}", "-F", f"repo={name}", "-F", f"pr={number}")
-        snapshots, issues = set(), set()
-        if not isinstance(pages, list) or not pages:
-            raise ValueError("unreadable PR")
-        for page in pages:
-            if page.get("errors"):
-                raise ValueError("incomplete PR response")
-            repository = page["data"]["repository"]
-            pr = repository["pullRequest"]
-            if pr["state"] != "OPEN":
-                raise ValueError("PR is not open")
-            snapshots.add((pr["headRefOid"], pr["baseRefName"], pr["body"],
-                           (repository["defaultBranchRef"] or {}).get("name")))
-            links = pr["closingIssuesReferences"]
-            for issue in links["nodes"]:
-                if issue["repository"]["nameWithOwner"].lower() == self.repo:
-                    issues.add(issue["number"])
-        if links["pageInfo"]["hasNextPage"] or len(snapshots) != 1:
-            raise ValueError("PR changed or issue links are incomplete")
-        head, base, body, default = snapshots.pop()
-        if not all(isinstance(v, str) for v in (head, base, body, default)) or not SHA.fullmatch(head):
-            raise ValueError("unreadable PR head, base or body")
-        if base != default:
-            issues |= body_links(body, self.repo)
-        return head, issues
+        """(head, linked issues) of an open PR, read in one head-pinned snapshot."""
+        change = self.ask("change_approval", number=number)
+        if change["state"] != "OPEN" or not SHA.fullmatch(change["headRefOid"]):
+            raise ValueError("PR is not open")
+        return change["headRefOid"], set(change["issues"])
 
     def check(self, number, head=None, scope=None, issue=None):
         current_head, issues = self.pr(number)
@@ -221,6 +185,7 @@ class GitHub:
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--repo", required=True)
+    ap.add_argument("--config", help="default: the project's own board")
     ap.add_argument("--pr", type=int)
     ap.add_argument("--head")
     ap.add_argument("--plan", help="JSON plan from merge-policy")
@@ -234,7 +199,7 @@ def main():
         return
     if args.deps:
         graph = json.load(sys.stdin)
-        github = GitHub(args.repo) if args.repo else None
+        github = GitHub(args.repo, args.config) if args.repo else None
         for entry in graph.values():
             entry["needsYouDone"] = False
             entry["approvalRefresh"] = False
@@ -258,7 +223,7 @@ def main():
     if not args.pr or not args.head or not args.plan:
         ap.error("check requires --pr, --head and --plan")
     try:
-        result = GitHub(args.repo).check(args.pr, args.head, scope_for(json.loads(args.plan)))
+        result = GitHub(args.repo, args.config).check(args.pr, args.head, scope_for(json.loads(args.plan)))
     except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
         result = {"approved": False, "why": "approval evidence could not be verified"}
     print(json.dumps(result))
@@ -267,6 +232,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except github_read.ReadHalted as error:
-        print(f"GitHub read halt: {error}", file=sys.stderr)
-        sys.exit(github_read.HALTED)
+    except forge.ForgeError as error:  # halted, or a config that cannot be used
+        print(f"approval: {error}", file=sys.stderr)
+        sys.exit(error.code)

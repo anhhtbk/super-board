@@ -92,6 +92,16 @@ def paginate_items(
     return all_nodes, True
 
 
+# One PR's head and linked issues in one snapshot. GitHub fills closingIssuesReferences
+# only for PRs into the default branch, so a PR into another base takes its body's
+# closing keywords.
+APPROVAL_QUERY = '''query($owner:String!,$repo:String!,$pr:Int!,$endCursor:String){
+          repository(owner:$owner,name:$repo){defaultBranchRef{name}
+            pullRequest(number:$pr){headRefOid state baseRefName body
+            closingIssuesReferences(first:100,after:$endCursor){
+              pageInfo{hasNextPage endCursor} nodes{number repository{nameWithOwner}}
+            }}}}'''
+
 THREADS_QUERY = """
 query($owner:String!,$repo:String!,$pr:Int!,$endCursor:String){
   repository(owner:$owner,name:$repo){ pullRequest(number:$pr){
@@ -113,6 +123,15 @@ query($q: String!, $cursor: String) {
   }
 }
 """
+
+# GitHub's closing keywords: KEYWORD[:] #N or KEYWORD[:] owner/repo#N.
+CLOSES = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+([\w.-]+/[\w.-]+)?#(\d+)\b", re.I)
+
+
+def body_links(body, repo):
+    """Same-repo issues a PR body closes; other-repo references are ignored."""
+    return {int(n) for other, n in CLOSES.findall(body) if not other or other.lower() == repo.lower()}
+
 
 def graphql_command(query, variables):
     command = ['gh', 'api', 'graphql', '-f', f'query={query}']
@@ -229,6 +248,9 @@ class Adapter:
 
     def repo_raw_url(self, args):
         return self.git.raw_urls(f'https://github.com/{self.board.repo()}/raw', args.sha, args.paths)
+
+    def user_permission(self, args):
+        return {'permission': self.read(['api', f'repos/{self.board.repo()}/collaborators/{args.login}/permission'], 'permission')[1]['permission']}
 
     # ── board and cards ─────────────────────────────────────────────────
     def project(self):
@@ -386,6 +408,12 @@ class Adapter:
         self.write(['issue', 'comment', str(args.number), *self.repo_flag('-R'), *body],
                    f'Comment outcome unknown for #{args.number}; inspect before retrying')
 
+    def issue_comments(self, args):
+        """Every comment of an issue or a PR: GitHub numbers both together."""
+        pages = self.read(['api', '--paginate', '--slurp', f'repos/{self.board.repo()}/issues/{args.number}/comments?per_page=100'], 'comments')[1]
+        fields = ('id', 'body', 'user', 'created_at', 'updated_at')
+        return [{name: comment.get(name) for name in fields} for page in pages for comment in page]
+
     def issue_edit(self, number, *flags):
         self.write(['issue', 'edit', str(number), *self.repo_flag('-R'), *flags],
                    f'Edit outcome unknown for issue #{number} ({" ".join(flags)}); reconcile before retrying')
@@ -508,6 +536,46 @@ class Adapter:
         return [{'id': thread['id'], 'path': thread['path'], 'line': thread['line'], 'resolved': thread['isResolved'],
                  'comments': [note(comment) for comment in thread['comments']['nodes']]}
                 for page in pages for thread in page['pullRequest']['reviewThreads']['nodes']]
+
+    def change_approval(self, args):
+        # Paginate linked issues too: an omitted newer request must never make an older
+        # approval authoritative.
+        repo, snapshots, issues = self.board.repo(), set(), set()
+        for repository in self.pull_request_pages(APPROVAL_QUERY, args.number, 'approval'):
+            pr = repository['pullRequest']
+            links = pr['closingIssuesReferences']
+            snapshots.add((pr['headRefOid'], pr['state'], pr['baseRefName'], pr['body'], (repository['defaultBranchRef'] or {}).get('name')))
+            issues |= {issue['number'] for issue in links['nodes'] if issue['repository']['nameWithOwner'].lower() == repo.lower()}
+        if len(snapshots) != 1 or links['pageInfo']['hasNextPage']:
+            self.fail(self.forge.REFUSED, 'the PR changed while it was read, or its issue links are incomplete')
+        head, state, base, body, default = snapshots.pop()
+        if not all(isinstance(value, str) for value in (base, body, default)):
+            self.fail(self.forge.REFUSED, 'the PR has no readable base or body')
+        if base != default:
+            issues |= body_links(body, repo)
+        return {'headRefOid': head, 'state': state, 'issues': sorted(issues)}
+
+    def change_mergeable(self, args):
+        """GitHub's own answer covers text conflicts only and the gate never used it: null."""
+        return {'mergeable': None, 'reason': None}
+
+    def change_merge(self, args):
+        self.check()
+        # --match-head-commit makes GitHub refuse anything pushed after this SHA.
+        flags = [part for flag, value in (('--subject', args.subject), ('--body-file', args.body_file)) if value for part in (flag, value)]
+        text, problem = self.send(['pr', 'merge', str(args.number), *self.repo_flag(), '--squash', '--delete-branch', *flags,
+                                   '--match-head-commit', args.sha])
+        print('\n'.join((text or problem or '').splitlines()[-3:]), file=sys.stderr)
+        if problem is None:
+            return
+        args.fields = ['state', 'mergeCommit', 'headRefOid']
+        now = self.change_get(args)
+        if now['state'] == 'MERGED':
+            print('merge response was lost; GitHub confirms the merge commit', file=sys.stderr)
+        elif now['headRefOid'] != args.sha:
+            self.fail(self.forge.REFUSED, f'the PR head is now {now["headRefOid"]}', {'reason': 'head_moved'})
+        else:
+            self.halt(f'Merge response failed and GitHub has not confirmed a merge; reconcile PR #{args.number} before restarting. No merge was retried.')
 
     def graphql(self, query, variables):
         return self.read(graphql_command(query, variables)[1:])[1]

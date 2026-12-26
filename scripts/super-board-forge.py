@@ -29,6 +29,7 @@ Verbs
                               --no-read-back: skip the check. --bot: default is the config's bot
   issue release <n>           remove the bot's claim. No bot: claim and release do nothing
   label ensure <name>         create a label; --color
+  issue comments <n>          every comment, with who wrote it and when
   change get <n>              one change
   change list                 by --state open|merged|closed|all, --limit n (default 100).
                               --head-prefix: the numbers of the open changes on such branches
@@ -37,11 +38,17 @@ Verbs
   change body <n>             the body and the head it belongs to; --body-file writes it
   change comment <n>          --body or --body-file
   change threads <n>          the review threads and whether they are resolved
+  change approval <n>         head, state and linked issues, read in one piece
+  change mergeable <n>        would the forge accept a merge, and why not; null when only
+                              trying tells
+  change merge <n> --sha <s>  squash-merge exactly this head; --subject, --body-file. For the
+                              merge gate only. 69 with {"reason"} when it is clearly refused
   change history              merged changes with their discussion; --since <date>, --max n
   change push                 push the branch checked out here, or in --worktree <dir>
   change prune <branch>...    delete remote branches
   repo get                    the repo this board uses; --live asks the forge itself
   repo raw-url <path>...      image URLs pinned to the commit --sha, one per line. Offline
+  user permission <user>      what this user may do in the repo
   run check                   exit 79 when the run is halted
   run halt <reason>           write the halt file (always exits 79)
   run resume                  clear it after the check its reason needs
@@ -244,6 +251,12 @@ def positive(text):
     return int(text)
 
 
+def full_sha(text):
+    if not re.fullmatch(r'[0-9a-f]{40}', text):
+        raise argparse.ArgumentTypeError(f'{text!r} is not a full commit SHA')
+    return text
+
+
 def day(text):
     if not re.fullmatch(r'\d{4}-\d\d-\d\d', text):
         raise argparse.ArgumentTypeError(f'{text!r} is not a date like 2026-09-01')
@@ -273,6 +286,7 @@ VERBS = {
     'issue history': ('issue', True, []),
     'issue create': (None, True, [(('--title',), {'required': True}), (('--body-file',), {'required': True}),
                                   (('--label',), {'action': 'append', 'default': []})]),
+    'issue comments': (None, True, [NUMBER]),
     'issue comment': (None, True, [NUMBER, *BODY]),
     'issue label': (None, True, [NUMBER, (('--add',), {'action': 'append', 'default': []}), (('--remove',), {'action': 'append', 'default': []})]),
     'issue claim': (None, True, [NUMBER, BOT, (('--no-read-back',), {'action': 'store_true'})]),
@@ -285,10 +299,14 @@ VERBS = {
     'change body': (None, True, [NUMBER, (('--body-file',), {})]),
     'change comment': (None, True, [NUMBER, *BODY]),
     'change threads': (None, True, [NUMBER]),
+    'change approval': (None, False, [NUMBER]),
+    'change mergeable': (None, True, [NUMBER]),
+    'change merge': (None, False, [NUMBER, (('--sha',), {'required': True, 'type': full_sha}), (('--subject',), {}), (('--body-file',), {})]),
     'change history': (None, True, [(('--since',), {'required': True, 'type': day}), (('--max',), {'type': positive, 'default': 200})]),
     'change push': (None, True, [(('--worktree',), {})]),
     'change prune': (None, True, [(('branches',), {'nargs': '+'})]),
     'repo raw-url': (None, True, [(('--sha',), {'required': True}), (('paths',), {'nargs': '+'})]),
+    'user permission': (None, True, [(('login',), {})]),
     'repo get': ('repo', True, [(('--live',), {'action': 'store_true'})]),
     'run check': (None, False, []),
     'run halt': (None, False, [(('reason',), {})]),

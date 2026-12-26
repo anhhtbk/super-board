@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / 'fixtures'))
 from forge_case import ForgeCase  # noqa: E402
 
 
-SHA = 'a' * 40
+SHA, MOVED = 'a' * 40, 'b' * 40
 DIFF = 'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -0,0 +1 @@\n+a\n'
 
 
@@ -60,6 +60,8 @@ class GitHubWorld:
                 'headRefOid': SHA, 'state': 'OPEN', 'baseRefName': 'main', 'body': 'Closes #5',
                 field: {'pageInfo': {'hasNextPage': False, 'endCursor': None}, 'nodes': [value]}}}}}]
         ann = {'login': 'ann', '__typename': 'User'}
+        comment = {'id': 1, 'body': 'done', 'user': {'login': 'ann', 'type': 'User'}, 'created_at': '2026-10-01T00:00:00Z',
+                   'updated_at': '2026-10-01T00:00:00Z', 'node_id': 'x'}
         note = {'author': ann, 'body': 'why?', 'createdAt': '2026-10-01T00:00:00Z'}
         self.case.rules(
             {'match': ['pr view 12', '-q'], 'out': f'issue-5-x {SHA}\n'},
@@ -72,10 +74,21 @@ class GitHubWorld:
             {'match': ['PATCH', 'pulls/12']}, {'match': ['pr comment 12']},
             {'match': ['reviewThreads(first:100'], 'out': one_page('reviewThreads', {
                 'id': 'T1', 'path': 'a.txt', 'line': 1, 'isResolved': False, 'comments': {'nodes': [note]}})},
+            {'match': ['closingIssuesReferences'], 'out': one_page('closingIssuesReferences', {'number': 5, 'repository': {'nameWithOwner': 'Acme/App'}})},
+            {'match': ['issues/5/comments'], 'out': [[comment]]},
+            {'match': ['collaborators/ann/permission'], 'out': {'permission': 'write', 'user': {}}},
             {'match': ['search(query'], 'out': {'data': {'search': {'pageInfo': {'hasNextPage': False, 'endCursor': None}, 'nodes': [
                 {'number': 12, 'title': 'Add export', 'url': 'u', 'mergedAt': '2026-10-02T00:00:00Z', 'author': ann,
                  'comments': {'nodes': [note]}, 'reviews': {'nodes': []},
                  'reviewThreads': {'nodes': [{'path': 'a.txt', 'isResolved': True, 'comments': {'nodes': [note]}}]}}]}}}})
+
+    def merge_answers(self, ok, state='OPEN', head=SHA):
+        self.case.rules({'match': ['pr merge'], **({} if ok else {'rc': 1, 'err': 'unexpected EOF'})},
+                        {'match': ['pr view'], 'out': {'state': state, 'mergeCommit': {'oid': MOVED} if state == 'MERGED' else None, 'headRefOid': head}})
+
+    def merges(self):
+        """The SHA of every merge asked for since the last look."""
+        return [call[call.index('--match-head-commit') + 1] for call in self.case.calls() if call[:2] == ['pr', 'merge']]
 
     def writes(self, *first):
         """Every write works; `first` answers before the rest."""
@@ -155,11 +168,41 @@ class Contract:
         self.world.change()
         note = {'author': {'login': 'ann', 'bot': False}, 'body': 'why?'}
         self.assertEqual(self.data('change', 'threads', '12'), [{'id': 'T1', 'path': 'a.txt', 'line': 1, 'resolved': False, 'comments': [note]}])
+        self.assertEqual(self.data('change', 'approval', '12'), {'headRefOid': SHA, 'state': 'OPEN', 'issues': [5]})
+        comments = self.data('issue', 'comments', '5')
+        self.assertEqual([(comment['id'], comment['body'], comment['user']['login']) for comment in comments], [(1, 'done', 'ann')])
+        self.assertEqual(set(comments[0]), {'id', 'body', 'user', 'created_at', 'updated_at'})
+        self.assertEqual(self.data('user', 'permission', 'ann'), {'permission': 'write'})
         history = self.data('change', 'history', '--since', '2026-09-01')
         self.assertFalse(history['truncated'])
         change = history['changes'][0]
         self.assertEqual((change['number'], change['author'], change['comments'], change['reviews']), (12, note['author'], [note], []))
         self.assertEqual(change['threads'], [{'path': 'a.txt', 'resolved': True, 'comments': [note]}])
+
+    def test_a_merge_is_pinned_and_never_repeated(self):
+        merge = ('change', 'merge', '12', '--sha', SHA)
+        self.world.merge_answers(True)
+        self.assertExit(0, self.forge(*merge))
+        self.assertEqual(self.world.merges(), [SHA])
+        self.world.merge_answers(False, 'MERGED')
+        self.assertExit(0, self.forge(*merge), 'response was lost')
+        self.world.merge_answers(False, head=MOVED)
+        moved = self.forge(*merge)
+        self.assertExit(69, moved)
+        self.assertEqual(json.loads(moved.stdout)['reason'], 'head_moved')
+        self.assertFalse(self.halt.exists())
+        self.world.merges()
+        self.world.merge_answers(False)
+        self.assertExit(79, self.forge(*merge))
+        self.assertEqual(self.world.merges(), [SHA])
+        self.assertExit(79, self.forge(*merge))
+        self.assertEqual(self.world.merges(), [])
+
+    def test_a_merge_needs_a_full_sha_and_no_shortcuts(self):
+        for command in (['change', 'merge', '12'], ['change', 'merge', '12', '--sha', 'abc123'],
+                        ['change', 'merge', '12', '--sha', SHA, '--best-effort'], ['change', 'approval', '12', '--best-effort']):
+            self.assertExit(64, self.forge(*command))
+        self.assertEqual(self.calls(), [])
 
     def origin(self):
         """A local origin with main, and a git that can lose or refuse a push."""
@@ -346,6 +389,10 @@ exec {real} "$@"
 
 class GitHubContract(Contract, ForgeCase):
     World = GitHubWorld
+
+    def test_mergeable_sends_nothing(self):
+        self.assertEqual(self.data('change', 'mergeable', '12'), {'mergeable': None, 'reason': None})
+        self.assertEqual(self.calls(), [])
 
 
 if __name__ == '__main__':

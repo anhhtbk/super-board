@@ -52,7 +52,7 @@
 #
 # `--expect-head` is the PR head commit the Reviewer actually reviewed and
 # tested (its `headRefOid` when review passed). The gate pins everything to one
-# commit: it verifies that commit, and merges with `--match-head-commit`, so a
+# commit: it verifies that commit, and merges only that commit, so a
 # push that lands after review — or during verification — cannot ride in on
 # evidence gathered for a different commit. Without the flag the gate pins the
 # head it reads on entry and warns.
@@ -84,6 +84,7 @@
 #      the gate, which then skips the policy check and merges.
 #   9  verification-readiness: repair config.verify_commands and restart; preserve
 #      card/worktree/approval state. Never bounce to Build or retry a rebase.
+#   64, 66  called wrongly; unusable config or login
 #   79 required GitHub evidence unavailable: local run halt; preserve card and
 #      approval state, stop dispatch, and explicitly restart after diagnosis.
 #   8  🙋 needs you — the PR has migrations for a database the robot may not
@@ -108,10 +109,8 @@
 # and migrations run after verification, inside the lock, right before the
 # merge. `--dry-run` reports both and runs neither.
 set -euo pipefail
-# Fixed read commands: a malformed payload is GitHub's, so it halts (#32).
-export SB_GITHUB_READ_STRICT=1
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-GITHUB_READ="$HERE/super-board-github-read.py"
+forge() { python3 "$HERE/super-board-forge.py" "$@" --config "$CONFIG" ${REPO:+--repo "$REPO"}; }
 
 CONFIG=""; PR=""; LOCK_TIMEOUT=1800; STALE_AFTER=""; DRY=0; EXPECT_HEAD=""; SUBJECT=""; MSG_FILE=""
 while [ $# -gt 0 ]; do
@@ -160,7 +159,7 @@ if [ "${#VERIFY[@]}" -eq 0 ]; then
   echo "verification-readiness: verify_commands yielded no usable shell commands; repair the project config and restart the board." >&2
   exit 9
 fi
-python3 "$GITHUB_READ" --check
+forge run check
 
 LOCK_DIR="${REPO_PATH}/.claude/super-board/inflight/merge.lock"
 mkdir -p "$(dirname "$LOCK_DIR")"
@@ -206,13 +205,10 @@ trap cleanup EXIT
 # ---- the head guard --------------------------------------------------------
 # Review evidence belongs to one commit. If the branch moved after the Reviewer
 # passed it, the tests it reran and the diff it read describe something else.
-pr_head() { python3 "$GITHUB_READ" --kind head -- pr view "$PR" ${REPO:+--repo "$REPO"} --json headRefName,headRefOid \
-              -q '.headRefName + " " + .headRefOid'; }
-HEAD=$(pr_head) || exit $?
-read -r HEAD_REF HEAD_SHA <<<"$HEAD"
-[ -n "${HEAD_SHA:-}" ] || { say "could not read the PR head from GitHub"; exit 1; }
-pr_state() { python3 "$GITHUB_READ" --kind merge-state -- pr view "$PR" ${REPO:+--repo "$REPO"} --json state,mergeCommit,headRefOid; }
-STATE=$(pr_state) || exit $?
+HEAD=$(forge change get "$PR" --fields headRefName,headRefOid) || exit $?
+read -r HEAD_REF HEAD_SHA <<<"$(echo "$HEAD" | jq -r '.headRefName + " " + .headRefOid')"
+[ -n "${HEAD_SHA:-}" ] || { say "could not read the PR head"; exit 1; }
+STATE=$(forge change get "$PR" --fields state,mergeCommit,headRefOid) || exit $?
 if [ "$(echo "$STATE" | jq -r .state)" = MERGED ]; then
   say "already merged; no verification, migration, or merge is repeated"
   exit 0
@@ -233,11 +229,11 @@ fi
 # One read of the PR's labels, paths, size and body plus its diff, classified by
 # super-board-merge-policy.py (beside this script). Unreadable → human: a policy
 # the gate cannot evaluate must not default to "merge".
-HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+read_metadata() { forge change get "$PR" --fields labels,files,additions,deletions,changedFiles,body > "$META"; }
 # Outside $SCRATCH: `git worktree add` below needs that directory empty.
 META=$(mktemp); DIFF=$(mktemp)
-python3 "$GITHUB_READ" --kind metadata -- pr view "$PR" ${REPO:+--repo "$REPO"} --json labels,files,additions,deletions,changedFiles,body > "$META"
-python3 "$GITHUB_READ" --kind diff --meta "$META" -- pr diff "$PR" ${REPO:+--repo "$REPO"} > "$DIFF"
+read_metadata
+forge change diff "$PR" --meta "$META" > "$DIFF"
 PLAN=$(python3 "$HERE/super-board-merge-policy.py" --config "$CONFIG" --meta "$META" --diff "$DIFF") || {
   echo "human-gate: policy — could not classify the PR (unreadable metadata)"
   say "merge policy could not be evaluated — a human merges this one"; exit 7; }
@@ -246,13 +242,13 @@ PLAN=$(python3 "$HERE/super-board-merge-policy.py" --config "$CONFIG" --meta "$M
 # and policy/commands. Re-read trusted approval evidence; never mint it here.
 APPROVED=false
 approval_check() {
-  APPROVAL=$(python3 "$HERE/super-board-approval.py" --repo "$REPO" --pr "$PR" \
+  APPROVAL=$(python3 "$HERE/super-board-approval.py" --config "$CONFIG" --repo "$REPO" --pr "$PR" \
     --head "$HEAD_SHA" --plan "$PLAN") || APPROVAL='{"approved":false}'
-  python3 "$GITHUB_READ" --check || exit $?
+  forge run check || exit $?
   APPROVED=$(echo "$APPROVAL" | jq -r '.approved // false')
 }
 approval_request() {
-  python3 "$HERE/super-board-approval.py" --request --repo "$REPO" --pr "$PR" \
+  python3 "$HERE/super-board-approval.py" --request --config "$CONFIG" --repo "$REPO" --pr "$PR" \
     --head "$HEAD_SHA" --plan "$PLAN"
 }
 HUMAN=$(echo "$PLAN" | jq -r '.human[] | "human-gate: \(.category) — \(.why)"')
@@ -289,7 +285,7 @@ for cmd in "${VERIFY[@]}"; do
 done
 say "verified green against ${BASE} (${#VERIFY[@]} command(s))"
 
-python3 "$GITHUB_READ" --check
+forge run check
 
 # ---- migrations (inside the lock, after the build proof) -------------------
 # Run the configured migrate command for every allowed env, from the verified
@@ -303,7 +299,7 @@ if [ "$(echo "$PLAN" | jq '.migrations | length')" -gt 0 ]; then
     [ -n "$env" ] || continue
     if [ "$DRY" -eq 1 ]; then say "dry run: would migrate ${env}: ${cmd}"; continue; fi
     say "migrate ${env}: ${cmd}"
-    python3 "$GITHUB_READ" --check
+    forge run check
     if ! ( cd "$SCRATCH" && eval "$cmd" ) >"$SCRATCH/.migrate.log" 2>&1; then
       say "FAILED: migrate ${env}"; tail -20 "$SCRATCH/.migrate.log" >&2
       NEEDS+=("${cmd}   # ${env}: failed in the merge gate — fix, run it, then mark done")
@@ -322,11 +318,11 @@ if [ "${#NEEDS[@]}" -gt 0 ]; then
 fi
 
 # An approval can be superseded while verification/migrations run. Re-read just
-# before merging; GitHub independently pins the code with --match-head-commit.
+# before merging; the merge itself is pinned to the reviewed commit.
 if [ "$APPROVED" = true ]; then
   # Code remains pinned; body-declared human steps and config can change without
   # a commit. Reclassify them too instead of reusing the old approval scope.
-  python3 "$GITHUB_READ" --kind metadata -- pr view "$PR" ${REPO:+--repo "$REPO"} --json labels,files,additions,deletions,changedFiles,body > "$META"
+  read_metadata
   PLAN=$(python3 "$HERE/super-board-merge-policy.py" --config "$CONFIG" --meta "$META" --diff "$DIFF") || {
     say "human approval scope could not be refreshed"; exit 7; }
   approval_check
@@ -343,12 +339,11 @@ if [ "$DRY" -eq 1 ]; then
   exit 0
 fi
 
-# --match-head-commit makes GitHub refuse if anything was pushed after HEAD_SHA,
-# including during the verification run above.
-python3 "$GITHUB_READ" --check
-if gh pr merge "$PR" ${REPO:+--repo "$REPO"} --squash --delete-branch \
-     ${SUBJECT:+--subject "$SUBJECT"} ${MSG_FILE:+--body-file "$MSG_FILE"} \
-     --match-head-commit "$HEAD_SHA" 2>&1 | tail -3 >&2; then
+# The forge refuses if anything was pushed after HEAD_SHA, including during the
+# verification run above; a lost response is checked there, never merged again.
+RC=0
+ANSWER=$(forge change merge "$PR" --sha "$HEAD_SHA" ${SUBJECT:+--subject "$SUBJECT"} ${MSG_FILE:+--body-file "$MSG_FILE"}) || RC=$?
+if [ "$RC" -eq 0 ]; then
   say "merged ${HEAD_SHA}"
   # Post-merge tidy-up: drop worktrees and local branches the merge just made
   # redundant. Optional (only when the cleanup-wt hook is installed), local-only, and it
@@ -358,15 +353,9 @@ if gh pr merge "$PR" ${REPO:+--repo "$REPO"} --squash --delete-branch \
   fi
   exit 0
 fi
-STATE=$(pr_state) || exit $?
-if [ "$(echo "$STATE" | jq -r .state)" = MERGED ]; then
-  say "merge response was lost; GitHub confirms the merge commit"
-  exit 0
-fi
-NOW_SHA=$(echo "$STATE" | jq -r .headRefOid)
-if [ "$NOW_SHA" != "$HEAD_SHA" ]; then
-  say "head moved during the gate: verified ${HEAD_SHA}, PR head is now ${NOW_SHA}"
+if [ "$RC" -eq 69 ] && [ "$(echo "$ANSWER" | jq -r '.reason // empty')" = head_moved ]; then
+  say "head moved during the gate: the PR head is no longer the verified ${HEAD_SHA}"
   say "the review evidence is void — send the card back to Review"
   exit 6
 fi
-python3 "$GITHUB_READ" --halt "Merge response failed and GitHub has not confirmed a merge; reconcile PR #${PR} before restarting. No merge was retried."
+exit "$RC"
