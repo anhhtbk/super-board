@@ -9,7 +9,8 @@ Commits the working tree, pulls and pushes the current branch in one pass, then 
 - **Refuses secrets.** A `.env*`, key or credential file stops the run with a warning.
 - **Gates Supabase changes.** Schema edits need a migration file; advisors and `migration list --local` run when the CLI is up. Defers to the `supabase` skill when it is installed.
 - **Merges, never rebases.** `git pull --no-rebase`; conflicts are resolved hunk by hunk, then the host's fast checks run before the merge is concluded.
-- **Pushes safely.** No force push. The default or a protected branch needs your yes; otherwise it offers a PR.
+- **Pushes safely.** No force push. The default branch, a protected branch or a super-board `base_branch` needs your yes; otherwise it offers a PR. When the server refuses a push, it stops and shows you why.
+- **Works with any git server.** It asks `git` for the default branch, so no GitHub or GitLab CLI is needed.
 
 ## When To Use It
 
@@ -18,4 +19,4 @@ Commits the working tree, pulls and pushes the current branch in one pass, then 
 
 ## Install
 
-Ships in the super-board pack as a secondary skill. `install.sh` copies `skills/git-sync/` to `.claude/skills/git-sync/`. Needs `git`; uses `gh` and the Supabase CLI when present.
+Ships in the super-board pack as a secondary skill. `install.sh` copies `skills/git-sync/` to `.claude/skills/git-sync/`. Needs `git`; uses the Supabase CLI when present.
