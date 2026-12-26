@@ -75,10 +75,16 @@ Runs only when a commit group touches `supabase/` (migrations, schema, functions
 1. The branch has an upstream: `git push`.
 2. A new branch: `git push -u origin <branch>`.
 3. NEVER `--force` or `--force-with-lease`.
-4. The branch is the default or a protected branch (`main`, `master`, `production`, or the
-   repo's default from `gh repo view --json defaultBranchRef`): push only after the user says
-   yes in this conversation. Otherwise offer a branch and a PR instead.
+4. A protected branch: push only after the user says yes in this conversation. Otherwise offer
+   a branch and a PR instead. These are protected:
+   - `main`, `master`, `production`;
+   - the default branch: the `ref:` line of `git ls-remote --symref <remote> HEAD`, where
+     `<remote>` is the branch's own (`git config branch.<branch>.remote`, else `origin`). When
+     that command fails, treat the current branch as protected and ask;
+   - the `base_branch` of every file in `.claude/super-board/configs/`, when there are any.
 5. Push rejected as non-fast-forward: go back to Pull once. Rejected again: stop.
+6. The server refuses the push for any other reason (no permission, a protected branch, a hook):
+   stop and show its message. Do not pull again.
 
 ## 6 · Report
 
