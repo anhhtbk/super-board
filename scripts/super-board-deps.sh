@@ -38,7 +38,7 @@
 # that does not have what it needs yet — one wave saved, one rewrite spent.
 #
 # Usage:
-#   super-board-deps.sh --repo <owner/name> [--issues 12,34] [--from <payload.json>]
+#   super-board-deps.sh --repo <owner/name> [--issues 12,34] [--config <cfg.json>] [--from <payload.json>]
 #
 # Stdout, one object keyed by issue number:
 #   { "40": { "number": 40, "title": "…", "state": "OPEN",
@@ -60,13 +60,14 @@
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-REPO=""; LIMIT="200"; ONLY=""; FROM=""
+REPO=""; LIMIT="200"; ONLY=""; FROM=""; CONFIG=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo)   REPO="$2"; shift 2 ;;
     --limit)  LIMIT="$2"; shift 2 ;;
     --issues) ONLY="$2"; shift 2 ;;
-    --from)   FROM="$2"; shift 2 ;;   # a saved `gh issue list --json …` payload; tests use this
+    --config) CONFIG=(--config "$2"); shift 2 ;;
+    --from)   FROM="$2"; shift 2 ;;   # saved `issue list` output; tests use this
     *) echo "unknown arg: $1" >&2; exit 64 ;;
   esac
 done
@@ -77,20 +78,10 @@ if [ -n "$FROM" ]; then
   ISSUES=$(cat "$FROM")
 else
   [ -n "$REPO" ] || { echo "--repo <owner/name> is required" >&2; exit 64; }
-  # GraphQL rather than `gh issue list`, because the lanes' `blocked-by:` line
-  # lives in a COMMENT and the REST list cannot return comments. One query gets
-  # bodies and comments together; `gh issue view` per issue would be one REST
-  # call each, and a 35-card board burns that budget for no reason.
-  PAGES=$(python3 "$HERE/super-board-github-read.py" --kind issues -- api graphql --paginate --slurp -f query='
-    query($owner:String!,$repo:String!,$endCursor:String){
-      repository(owner:$owner,name:$repo){
-        issues(states:OPEN,first:100,after:$endCursor){
-          pageInfo{ hasNextPage endCursor }
-          nodes{ number title body state labels(first:30){ nodes{ name } } comments(last:8){ nodes{ body } } }
-        }
-      }
-    }' -F owner="${REPO%%/*}" -F repo="${REPO##*/}") || exit $?
-  ISSUES=$(printf '%s' "$PAGES" | jq '[ .[].data.repository.issues.nodes[] ]')
+  # The lanes' `blocked-by:` line lives in a COMMENT, so this asks for bodies and
+  # comments together; one read per issue would burn the quota for no reason.
+  ISSUES=$(python3 "$HERE/super-board-forge.py" issue list ${CONFIG[@]+"${CONFIG[@]}"} --repo "$REPO" --state open \
+    --fields number,title,body,state,labels,comments) || exit $?
 fi
 
 APPROVAL_REPO="$REPO"
@@ -134,14 +125,16 @@ echo "$ISSUES" | jq --arg only "$ONLY" '
   # `blocked-by: -` is NOT "no blockers". It means nothing on this board clears
   # it — a credentials, permissions or product-decision block — so the card is
   # parseable AND deliberately not runnable. Only a person moves it.
+  # A saved payload may still have the GraphQL {nodes: […]} shape.
+  def list: if type == "object" then .nodes else . end // [];
   def comment_line:
-    [ (.comments.nodes // .comments // [])[]
+    [ (.comments | list)[]
       | (.body // "") | split("\n")[]
       | select(test("^[ \t]*blocked-by:"; "i")) ]
     | last // null;
 
-  def bodies: [ (.comments.nodes // .comments // [])[] | (.body // "") ];
-  def label_names: [ (.labels.nodes // .labels // [])[] | (.name // "") ];
+  def bodies: [ (.comments | list)[] | (.body // "") ];
+  def label_names: [ (.labels | list)[] | (.name // "") ];
   # Index of the newest 🙋 Block comment, or null.
   def needs_at: ( bodies | to_entries
                   | map(select(.value | test("Reason tag:[^\n]*🙋"))) | last | .key ) // null;

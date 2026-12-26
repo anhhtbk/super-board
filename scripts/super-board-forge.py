@@ -9,6 +9,13 @@ with GitHub's field names; data a forge does not have is null. There is no raw A
 verb: a missing operation becomes a new verb, added when a caller needs it.
 
 Verbs
+  board inspect --columns     the board's columns, and the ids a move needs
+  card list                   every card with its column; --item-list: see below
+  issue get <n>               one issue
+  issue list                  by --state open|closed|all, --limit n (default 100).
+                              With comments: every open issue and its last 8 comments
+  issue history               every issue ever filed: number, state, body
+  change list                 by --state open|merged|closed|all, --limit n (default 100)
   repo get                    the repo this board uses; --live asks the forge itself
   run check                   exit 79 when the run is halted
   run halt <reason>           write the halt file (always exits 79)
@@ -20,6 +27,7 @@ Which board: --config, else .claude/super-board/active, else configs/*.json when
 all name the same forge and repo. No config at all means GitHub and the origin remote.
 
 --best-effort: one try, never checks or writes the halt file, never waits.
+--item-list: GitHub only, reads the board with gh project item-list (100 times the quota).
 
 Exit: 0 done · 3 not found · 11 claim lost · 64 called wrongly, nothing sent ·
       66 config · 69 the forge refused · 79 halted: stop calling the forge
@@ -43,7 +51,18 @@ STATE = Path('.claude/super-board')
 
 # The whole data contract: a name outside its set exits 64.
 FIELDS = {
+    'card': ('number', 'title', 'url', 'labels', 'assignees', 'status', 'type', 'id'),
+    'issue': ('number', 'title', 'body', 'url', 'state', 'stateReason', 'labels', 'comments', 'assignees', 'closed'),
+    'change': ('number', 'ref', 'title', 'body', 'url', 'state', 'labels', 'comments', 'headRefName', 'headRefOid', 'baseRefName',
+               'mergeCommit', 'files', 'additions', 'deletions', 'changedFiles'),
     'repo': ('nameWithOwner', 'owner', 'defaultBranchRef'),
+}
+# Verbs that can return only part of their object.
+PARTIAL = {'issue history': ('number', 'state', 'stateReason', 'body')}
+# What a list returns when --fields is not given; the rest costs more to read.
+DEFAULTS = {
+    'issue list': ('number', 'title', 'url', 'state', 'labels'),
+    'change list': ('number', 'ref', 'title', 'url', 'state', 'headRefName'),
 }
 
 
@@ -110,7 +129,9 @@ def board_key(config):
 
 
 def find_config(explicit=None, root=None):
-    """The config to use, or {} when the project has none."""
+    """The config to use, or {} when the project has none. Configs of one forge that
+    name different repos give {'forge', 'ambiguous'}: enough for the halt file and for
+    a call with --repo, an error for anything else."""
     if explicit:
         return read_config(explicit)
     root = Path(root or git('rev-parse', '--show-toplevel') or '.')
@@ -120,8 +141,10 @@ def find_config(explicit=None, root=None):
     paths = sorted((root / STATE / 'configs').glob('*.json'))
     configs = [read_config(path) for path in paths]
     if len({board_key(config) for config in configs}) > 1:
-        raise ForgeError(CONFIG, 'several boards are configured ('
-                         + ', '.join(path.stem for path in paths) + '); pass --config <file>')
+        message = 'several boards are configured (' + ', '.join(path.stem for path in paths) + '); pass --config <file>'
+        if len({forge_of(config) for config in configs}) > 1:
+            raise ForgeError(CONFIG, message)
+        return {'forge': forge_of(configs[0]), 'ambiguous': message}
     if len({json.dumps(config.get('project'), sort_keys=True) for config in configs}) > 1:
         # Same repo, two GitHub projects: enough for a repo or a change, not for a card.
         return {**configs[0], 'project': None}
@@ -162,6 +185,11 @@ class Board:
         return name
 
 
+def halt_path():
+    """The halt file of this checkout, the same one for every forge."""
+    return load('super-board-github-read.py').halt_path()
+
+
 def adapter(board):
     if board.forge not in ADAPTERS:
         raise ForgeError(CONFIG, f'"forge": "{board.forge}" is not fully supported yet')
@@ -188,8 +216,17 @@ def pick(kind, fields, data):
     return {name: data.get(name) for name in fields}
 
 
+NUMBER = (('number',), {'type': positive})
+LIMIT = (('--limit',), {'type': positive, 'default': 100})
+
 # verb: (object whose fields it returns or None, takes --best-effort, arguments)
 VERBS = {
+    'board inspect': (None, True, [(('--columns',), {'action': 'store_true', 'required': True})]),
+    'card list': ('card', True, [(('--item-list',), {'action': 'store_true'})]),
+    'issue get': ('issue', True, [NUMBER]),
+    'issue list': ('issue', True, [(('--state',), {'choices': ('open', 'closed', 'all'), 'default': 'open'}), LIMIT]),
+    'issue history': ('issue', True, []),
+    'change list': ('change', True, [(('--state',), {'choices': ('open', 'merged', 'closed', 'all'), 'default': 'open'}), LIMIT]),
     'repo get': ('repo', True, [(('--live',), {'action': 'store_true'})]),
     'run check': (None, False, []),
     'run halt': (None, False, [(('reason',), {})]),
@@ -214,14 +251,15 @@ def parse(argv):
     args = parser.parse_args(argv[2:])
     if args.best_effort and not best_effort:
         raise ForgeError(USAGE, f'{name} does not take --best-effort')
+    allowed = PARTIAL.get(name) or FIELDS.get(kind, ())
     if args.fields is not None:
         args.fields = args.fields.split(',')
-        unknown = [field for field in args.fields if field not in FIELDS.get(kind, ())]
+        unknown = [field for field in args.fields if field not in allowed]
         if unknown:
             raise ForgeError(USAGE, f'{name} has no field {", ".join(unknown)}; '
-                             + (f'fields: {" ".join(FIELDS[kind])}' if kind else 'it returns no fields'))
+                             + (f'fields: {" ".join(allowed)}' if kind else 'it returns no fields'))
     elif kind:
-        args.fields = list(FIELDS[kind])
+        args.fields = list(DEFAULTS.get(name) or allowed)
     return name, kind, args
 
 
@@ -229,6 +267,8 @@ def call(*argv):
     """Run one verb and return its data. Raises ForgeError. For Python callers."""
     name, kind, args = parse(list(argv))
     board = Board(args.config, args.repo, args.best_effort)
+    if board.config.get('ambiguous') and not args.repo and not name.startswith('run '):
+        raise ForgeError(CONFIG, board.config['ambiguous'])
     data = getattr(adapter(board), name.replace(' ', '_'))(args)
     return pick(kind, args.fields, data) if kind else data
 

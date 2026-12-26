@@ -13,6 +13,84 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from typing import Any, Callable
+
+# The dependency graph: bodies and the last comments of every open issue in one query.
+OPEN_ISSUES_QUERY = """
+    query($owner:String!,$repo:String!,$endCursor:String){
+      repository(owner:$owner,name:$repo){
+        issues(states:OPEN,first:100,after:$endCursor){
+          pageInfo{ hasNextPage endCursor }
+          nodes{ number title body state labels(first:30){ nodes{ name } } comments(last:8){ nodes{ body } } }
+        }
+      }
+    }"""
+
+ITEMS_QUERY = """
+query($owner:String!, $number:Int!, $after:String) {
+  repositoryOwner(login:$owner) {
+    ... on ProjectV2Owner {
+      projectV2(number:$number) {
+        items(first:100, after:$after) {
+          pageInfo { endCursor hasNextPage }
+          nodes {
+            content { ... on Issue { number title labels(first:20){nodes{name}} } }
+            fieldValues(first:8) {
+              nodes { ... on ProjectV2ItemFieldSingleSelectValue {
+                name field { ... on ProjectV2SingleSelectField { name } } } }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+# Hard ceiling on pagination depth. 20 pages × 100 items = 2000 cards, which
+# is well past any realistic super-board project (the dispatcher's 5000-pt/hr
+# GraphQL budget makes a 20-page snapshot a meaningful chunk of quota). If a
+# project ever exceeds this, we print a truncation warning rather than loop
+# forever on a buggy server response.
+MAX_ITEM_PAGES = 20
+
+
+def field_status(node: dict[str, Any]) -> str:
+    """Read the `Status` single-select field from a project-item node."""
+    for fv in (node.get("fieldValues", {}).get("nodes") or []):
+        if fv and fv.get("field", {}).get("name") == "Status":
+            return fv.get("name") or "Backlog"
+    return "Backlog"
+
+
+def paginate_items(
+    fetch: Callable[[str | None], dict[str, Any]],
+    max_pages: int = MAX_ITEM_PAGES,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Walk `fetch(after) → graphql_payload` until pagination is exhausted.
+
+    Pure: no I/O of its own — the `fetch` callable does all I/O. Returns
+    (all_nodes, hit_cap), where `hit_cap` is True iff we stopped because
+    of `max_pages` (i.e., the project is bigger than we surfaced).
+    """
+    all_nodes: list[dict[str, Any]] = []
+    after: str | None = None
+    for _ in range(max_pages):
+        payload = fetch(after)
+        items_section = (
+            ((payload.get("data") or {})
+                .get("repositoryOwner") or {})
+                .get("projectV2") or {}
+        ).get("items") or {}
+        all_nodes.extend(items_section.get("nodes") or [])
+        page_info = items_section.get("pageInfo") or {}
+        if not page_info.get("hasNextPage"):
+            return all_nodes, False
+        after = page_info.get("endCursor")
+        if not after:
+            return all_nodes, False
+    return all_nodes, True
+
 
 NOT_FOUND = re.compile(r'Could not resolve to an? (?:Issue|PullRequest|issue or pull request)', re.I)
 
@@ -82,6 +160,109 @@ class Adapter:
         if args.fields == ['nameWithOwner']:
             return {'nameWithOwner': self.read([*command, '--jq', '.nameWithOwner'], 'scalar')[0].strip()}
         return self.read(command, 'object')[1]
+
+    # ── board and cards ─────────────────────────────────────────────────
+    def project(self):
+        """(owner, number) of the board, as strings."""
+        block = self.board.config.get('project') or {}
+        owner = block.get('owner') or os.environ.get('BUILD_LOOP_OWNER')
+        number = block.get('number') or os.environ.get('BUILD_LOOP_PROJECT')
+        if not owner or not number:
+            self.fail(self.forge.CONFIG, 'cannot tell which GitHub project this is: pass a --config with project.owner and project.number')
+        return str(owner), str(number)
+
+    def board_inspect(self, args):
+        owner, number = self.project()
+        fields = self.read(['project', 'field-list', number, '--owner', owner, '--format', 'json'], 'fields')[1]['fields']
+        status = next(field for field in fields if field.get('name') == 'Status')
+        return {'columns': [option['name'] for option in status['options']],
+                'ids': {'field': status['id'], 'options': {option['name']: option['id'] for option in status['options']}}}
+
+    def card_list(self, args):
+        owner, number = self.project()
+        if self.board.best_effort:
+            return self.card_pages(owner, number)
+        if args.item_list:
+            items = self.read(['project', 'item-list', number, '--owner', owner, '--format', 'json', '--limit', '500'], 'items')[1]['items']
+        else:
+            script = Path(self.reader.__file__).with_name('super-board-card.sh')
+            result = subprocess.run(['bash', str(script), '--owner', owner, '--number', number, 'items'], stdout=subprocess.PIPE)
+            if result.returncode:
+                self.fail(result.returncode, '')
+            items = json.loads(result.stdout)['items']
+        cards = []
+        for item in items:
+            content = item.get('content') or {}
+            cards.append({'number': content.get('number'), 'title': content.get('title') or item.get('title'), 'url': content.get('url'),
+                          'type': content.get('type'), 'status': item.get('status'), 'id': item.get('id'),
+                          'labels': [{'name': name} for name in item.get('labels') or []]})
+        return cards
+
+    def card_pages(self, owner, number):
+        """The status snapshot's own board read: one try, at most MAX_ITEM_PAGES pages, no url or id."""
+        def fetch(after):
+            command = ['api', 'graphql', '-f', f'query={ITEMS_QUERY}', '-F', f'owner={owner}', '-F', f'number={number}']
+            if after:
+                # First page leaves `$after` unset → GraphQL defaults to null.
+                command += ['-F', f'after={after}']
+            return self.read(command)[1]
+        nodes, hit_cap = paginate_items(fetch)
+        if hit_cap:
+            print(f'warning: stopped after {MAX_ITEM_PAGES * 100} items — kanban may not show every card', file=sys.stderr)
+        cards = []
+        for node in nodes:
+            content = node.get('content') or {}
+            if content.get('number'):  # this query reads issues only
+                cards.append({'number': content['number'], 'title': content.get('title') or '', 'type': 'Issue', 'status': field_status(node),
+                              'labels': [{'name': label['name']} for label in (content.get('labels') or {}).get('nodes') or [] if label.get('name')]})
+        return cards
+
+    # ── issues ──────────────────────────────────────────────────────────
+    def repo_flag(self, flag='--repo'):
+        """Only when the caller named a repo; gh works out the checkout's own otherwise."""
+        return [flag, self.board.repo_override] if self.board.repo_override else []
+
+    def issue_get(self, args):
+        view = ['issue', 'view', str(args.number)]
+        # The two lookups scripts make on their own print a bare string.
+        if args.fields == ['state']:
+            return {'state': self.read([*view, *self.repo_flag(), '--json', 'state', '-q', '.state'], 'state')[0].strip()}
+        if args.fields == ['url']:
+            return {'url': self.read([*view, *self.repo_flag('-R'), '--json', 'url', '--jq', '.url'], 'scalar')[0].strip()}
+        kind = 'issue' if {'number', 'title', 'body'} <= set(args.fields) else 'object'
+        return self.read([*view, *self.repo_flag(), '--json', ','.join(args.fields)], kind)[1]
+
+    def issue_list(self, args):
+        if 'comments' in args.fields:
+            return self.open_issues(args)
+        kind = 'issues-closed' if args.state == 'closed' and {'number', 'title', 'body', 'stateReason'} <= set(args.fields) else 'array'
+        return self.read(['issue', 'list', '--repo', self.board.repo(), '--state', args.state, '--limit', str(args.limit),
+                          '--json', ','.join(args.fields)], kind)[1]
+
+    def open_issues(self, args):
+        """gh issue list cannot return comments, so this is one GraphQL query for both."""
+        extra = set(args.fields) - {'number', 'title', 'body', 'state', 'labels', 'comments'}
+        if args.state != 'open' or extra:
+            self.fail(self.forge.USAGE, 'issue list with comments reads open issues only, with the fields number title body state labels comments')
+        owner, name = self.board.repo().split('/')
+        pages = self.read(['api', 'graphql', '--paginate', '--slurp', '-f', f'query={OPEN_ISSUES_QUERY}',
+                           '-F', f'owner={owner}', '-F', f'repo={name}'], 'issues')[1]
+        return [{**node, 'labels': node['labels']['nodes'], 'comments': node['comments']['nodes']} for node in self.reader.issue_nodes(pages)]
+
+    def issue_history(self, args):
+        # stateReason stays null: today's query does not read it.
+        return self.reader.issue_nodes(self.read(self.reader.history_args(self.board.repo()), 'issue-history')[1])
+
+    # ── changes ─────────────────────────────────────────────────────────
+    def change_list(self, args):
+        fields = [field for field in args.fields if field != 'ref']
+        if 'number' not in fields:
+            fields.insert(0, 'number')
+        strict = {'merged': ('prs-merged', {'title', 'body', 'url'}), 'open': ('prs-open', {'title', 'body', 'url', 'headRefName', 'files'})}
+        kind, needs = strict.get(args.state, ('array', set()))
+        changes = self.read(['pr', 'list', '--repo', self.board.repo(), '--state', args.state, '--limit', str(args.limit),
+                             '--json', ','.join(fields)], kind if needs <= set(fields) else 'array')[1]
+        return [{**change, 'ref': f'#{change["number"]}'} for change in changes]
 
     # ── run ─────────────────────────────────────────────────────────────
     def run_check(self, args):

@@ -26,13 +26,13 @@ import subprocess
 import sys
 import time
 
-spec = importlib.util.spec_from_file_location('github_read', Path(__file__).with_name('super-board-github-read.py'))
-gh = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(gh)
+spec = importlib.util.spec_from_file_location('forge', Path(__file__).with_name('super-board-forge.py'))
+forge = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(forge)
 
 
 def paths(repo):
-    root = Path(os.environ.get('SB_COLLECT_STATE_DIR') or gh.halt_path().parent / 'collect')
+    root = Path(os.environ.get('SB_COLLECT_STATE_DIR') or forge.halt_path().parent / 'collect')
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     ignore = root / '.gitignore'
     if not ignore.exists():
@@ -125,7 +125,7 @@ def main():
             fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
             deadline = time.monotonic() + limit
             while True:
-                gh.check_halt()
+                forge.call('run', 'check')
                 try:
                     try_lock(fd)
                     break
@@ -136,7 +136,7 @@ def main():
                     time.sleep(.05)
             state = load(state_path)
             if state.get('pending'):
-                gh.halt('Collector write outcome unresolved; reconcile pending receipt before retrying', 1)
+                forge.call('run', 'halt', 'Collector write outcome unresolved; reconcile pending receipt before retrying')
             if not args:
                 raise ValueError('--lock needs the existing filer command')
             return run_locked(fd, key, lock_path, args)
@@ -173,9 +173,9 @@ def main():
                 save(state_path, state)
             return 0
         raise ValueError('choose --lock or --action')
-    except gh.ReadHalted as exc:
+    except forge.ForgeError as exc:
         print(str(exc), file=sys.stderr)
-        return 79
+        return exc.code
     except (ValueError, OSError) as exc:
         print(str(exc), file=sys.stderr)
         return 70

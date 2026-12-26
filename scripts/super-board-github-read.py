@@ -310,6 +310,16 @@ def validate(text, kind, meta=None):
     return value
 
 
+def history_args(repo):
+    owner, name = repo.split('/')
+    query = 'query($owner:String!,$repo:String!,$endCursor:String){repository(owner:$owner,name:$repo){issues(first:100,after:$endCursor,states:[OPEN,CLOSED]){totalCount pageInfo{hasNextPage endCursor} nodes{number state body}}}}'
+    return ['api', 'graphql', '--paginate', '--slurp', '-f', 'query=' + query, '-F', 'owner=' + owner, '-F', 'repo=' + name]
+
+
+def issue_nodes(pages):
+    return [node for page in pages for node in page['data']['repository']['issues']['nodes']]
+
+
 def read(args, kind='json', meta=None, recovering=False):
     if not read_only(args):
         raise ValueError('retry helper accepts read-only GitHub commands only')
@@ -421,10 +431,8 @@ def main():
             return 0
         if args.issue_history:
             require(re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', args.issue_history) is not None, 'issue history requires owner/name')
-            owner, repo = args.issue_history.split('/')
-            query = 'query($owner:String!,$repo:String!,$endCursor:String){repository(owner:$owner,name:$repo){issues(first:100,after:$endCursor,states:[OPEN,CLOSED]){totalCount pageInfo{hasNextPage endCursor} nodes{number state body}}}}'
-            _, pages = read(['api','graphql','--paginate','--slurp','-f','query='+query,'-F','owner='+owner,'-F','repo='+repo], 'issue-history')
-            print(json.dumps([n for page in pages for n in page['data']['repository']['issues']['nodes']]))
+            _, pages = read(history_args(args.issue_history), 'issue-history')
+            print(json.dumps(issue_nodes(pages)))
             return 0
         meta = json.loads(Path(args.meta).read_text()) if args.meta else None
         output, _ = read(command, args.kind or 'json', meta)

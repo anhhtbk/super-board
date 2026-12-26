@@ -29,6 +29,8 @@ _spec = importlib.util.spec_from_file_location("super_board_status", _SCRIPT)
 assert _spec is not None and _spec.loader is not None
 sbs = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(sbs)
+# The board read lives in the GitHub adapter.
+adapter = sbs.forge.load("super-board-forge-github.py")
 
 TODAY = "2026-05-27"
 
@@ -201,8 +203,8 @@ def test_field_status_picks_status_select() -> None:
             ]
         }
     }
-    assert sbs.field_status(node) == "Building"
-    assert sbs.field_status({}) == "Backlog"
+    assert adapter.field_status(node) == "Building"
+    assert adapter.field_status({}) == "Backlog"
 
 
 # ───────────────────────────── I7: slug sanitization ─────────────────────────────
@@ -264,7 +266,7 @@ def test_paginate_items_single_page() -> None:
         calls.append(after)
         return _payload([{"n": 1}, {"n": 2}], end_cursor=None, has_next=False)
 
-    nodes, hit_cap = sbs.paginate_items(fetch)
+    nodes, hit_cap = adapter.paginate_items(fetch)
     assert nodes == [{"n": 1}, {"n": 2}]
     assert hit_cap is False
     assert calls == [None]  # only the first page, no cursor
@@ -283,7 +285,7 @@ def test_paginate_items_multi_page() -> None:
         calls.append(after)
         return pages.pop(0)
 
-    nodes, hit_cap = sbs.paginate_items(fetch)
+    nodes, hit_cap = adapter.paginate_items(fetch)
     assert [n["n"] for n in nodes] == [1, 2, 3]
     assert hit_cap is False
     assert calls == [None, "cur1", "cur2"]
@@ -294,7 +296,7 @@ def test_paginate_items_respects_max_pages() -> None:
     def fetch(after: str | None) -> dict:
         return _payload([{"n": 42}], end_cursor="never-ending", has_next=True)
 
-    nodes, hit_cap = sbs.paginate_items(fetch, max_pages=3)
+    nodes, hit_cap = adapter.paginate_items(fetch, max_pages=3)
     assert len(nodes) == 3
     assert hit_cap is True
 
@@ -304,7 +306,7 @@ def test_paginate_items_handles_missing_keys() -> None:
     def fetch(after: str | None) -> dict:
         return {"data": {"repositoryOwner": None}}  # not found
 
-    nodes, hit_cap = sbs.paginate_items(fetch)
+    nodes, hit_cap = adapter.paginate_items(fetch)
     assert nodes == []
     assert hit_cap is False
 
@@ -318,7 +320,7 @@ def test_paginate_items_stops_when_cursor_missing() -> None:
     def fetch(after: str | None) -> dict:
         return _payload([{"n": 1}], end_cursor=None, has_next=True)
 
-    nodes, hit_cap = sbs.paginate_items(fetch)
+    nodes, hit_cap = adapter.paginate_items(fetch)
     assert nodes == [{"n": 1}]
     assert hit_cap is False  # we returned early, not at the cap
 

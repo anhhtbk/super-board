@@ -31,12 +31,18 @@
 # (no subshell, no `exec` of a native PE), so `$!` names the worker itself rather than a bash stub.
 
 set -euo pipefail
-SB_GITHUB_READ="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/super-board-github-read.py"
-gh_checkpoint() { python3 "$SB_GITHUB_READ" --check || exit $?; }
+SB_BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SB_GITHUB_READ="$SB_BIN/super-board-github-read.py"
+forge() {
+  # In lib-only mode there is no config file; the forge module finds its own.
+  if [ -f "${CONFIG_PATH:-}" ]; then set -- "$@" --config "$CONFIG_PATH"; fi
+  python3 "$SB_BIN/super-board-forge.py" "$@"
+}
+gh_checkpoint() { forge run check || exit $?; }
 gh_write_once() {
   gh_checkpoint
   gh "$@" || {
-    python3 "$SB_GITHUB_READ" --halt "GitHub $1 $2 response failed; reconcile the write before restarting" >&2 || true
+    forge run halt "GitHub $1 $2 response failed; reconcile the write before restarting" >&2 || true
     exit 79
   }
 }
@@ -97,7 +103,7 @@ if [ "$WORKER_BACKEND" != "claude-p" ]; then
   exit 78
 fi
 
-python3 "$(dirname "$SB_GITHUB_READ")/super-board-verification-ready.py" --config "$CONFIG_PATH"
+python3 "$SB_BIN/super-board-verification-ready.py" --config "$CONFIG_PATH"
 
 RUN_DATE=$(date +%Y-%m-%d)
 RUN_MANIFEST="docs/super-board/runs/${RUN_DATE}-${CONFIG_SLUG}.md"
@@ -120,10 +126,9 @@ log() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$RUN_MANIFEST"; }
 PROJECT_ITEMS_JSON=""
 fetch_project_items() {
   # One board read per tick; all column lookups read from this cache.
-  # super-board-card.sh items: ~1 GraphQL point per 100 cards, where
-  # `gh project item-list` spends 101 per 100.
   local fresh
-  fresh=$("$(dirname "$SB_GITHUB_READ")/super-board-card.sh" --owner "$PROJECT_OWNER" --number "$PROJECT_NUMBER" items) || return $?
+  fresh=$(BUILD_LOOP_OWNER="$PROJECT_OWNER" BUILD_LOOP_PROJECT="$PROJECT_NUMBER" forge card list | jq '
+    {items: [ .[] | {id, status, title, labels: [(.labels // [])[].name], content: {type, number, title, url}} ]}') || return $?
   PROJECT_ITEMS_JSON="$fresh"
 }
 
@@ -183,7 +188,7 @@ issue_is_open() {
   # $1 = issue number. Returns 0 when OPEN, 1 when CLOSED.
   # Unreadable is distinct from both OPEN and CLOSED: exit 79 halts the run.
   local state
-  state=$(python3 "$SB_GITHUB_READ" --kind state -- issue view "$1" --json state -q '.state') || return 79
+  state=$(forge issue get "$1" --fields state | jq -r .state) || return 79
   [ "$state" != "CLOSED" ]
 }
 
@@ -271,20 +276,8 @@ lane_idle() {
 }
 
 gh_rate_guard() {
-  # Sleep until rate limit resets if GraphQL remaining < 200.
-  local payload remaining reset now wait
-  payload=$(python3 "$SB_GITHUB_READ" --kind quota -- api rate_limit) || return $?
-  # REST misreports the GraphQL bucket; super-board-gh-guard.sh → sb_gh_quota_merge.
-  payload=$(. "$(dirname "$SB_GITHUB_READ")/super-board-gh-guard.sh" && sb_gh_quota_merge "$payload")
-  remaining=$(echo "$payload" | jq -r '.resources.graphql.remaining // 5000')
-  if [ "$remaining" -lt 200 ]; then
-    reset=$(echo "$payload" | jq -r '.resources.graphql.reset // 0')
-    now=$(date +%s)
-    wait=$((reset - now + 10))
-    [ "$wait" -lt 60 ] && wait=60
-    log "⚠ GraphQL rate limit low (${remaining} left) — sleeping ${wait}s until reset"
-    sleep "$wait"
-  fi
+  # GitHub: sleep until the quota resets when GraphQL has < 200 points left.
+  forge run guard 200 2>&1 | while IFS= read -r line; do log "⚠ $line"; done
 }
 
 try_claim_assignee() {
@@ -325,7 +318,7 @@ dispatch_lane() {
   card=$(echo "$PROJECT_ITEMS_JSON" | jq -c --argjson n "$issue" --arg lane "$lane" '
     [.items[] | select(.content.number == $n) | {number:$n, status:(.status // "Ready"), labels:(.labels // .content.labels // []), lane:$lane}]')
   [ "$(printf '%s' "$card" | jq length)" -eq 1 ] || { log "skills-readiness: selected issue #${issue} missing from board cache"; exit 64; }
-  skills_report=$(printf '%s' "$card" | python3 "$(dirname "$SB_GITHUB_READ")/super-board-skills-ready.py"     --root "$PWD" --host claude --cards - --hydrate) || skills_rc=$?
+  skills_report=$(printf '%s' "$card" | python3 "$SB_BIN/super-board-skills-ready.py"     --root "$PWD" --host claude --cards - --hydrate) || skills_rc=$?
   if [ "$skills_rc" -ne 0 ]; then
     log "skills-readiness: halt before claim lane=${lane} issue=#${issue}; ${skills_report}"
     exit "$skills_rc"
@@ -582,7 +575,7 @@ fi
 # locks, worktrees, claims, and approval evidence for explicit recovery.
 halt_cleanup() {
   local rc=$?
-  if [ "$rc" -eq 9 ] || [ "$rc" -eq 10 ] || ! python3 "$SB_GITHUB_READ" --check >/dev/null 2>&1; then
+  if [ "$rc" -eq 9 ] || [ "$rc" -eq 10 ] || ! forge run check >/dev/null 2>&1; then
     for pid in "${BUILD_PID:-}" "${QA_PID:-}" "${REVIEW_PID:-}"; do
       [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || true
     done
@@ -644,7 +637,7 @@ QA_PID=""; QA_ISSUE=""
 REVIEW_PID=""; REVIEW_ISSUE=""
 
 while true; do
-  python3 "$(dirname "$SB_GITHUB_READ")/super-board-verification-ready.py" --config "$CONFIG_PATH"
+  python3 "$SB_BIN/super-board-verification-ready.py" --config "$CONFIG_PATH"
   gh_checkpoint
   # Workflow-backend mutual exclusion, re-checked every tick: the startup
   # check alone leaves a TOCTOU window where a workflow run starting at the

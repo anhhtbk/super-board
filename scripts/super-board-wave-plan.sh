@@ -59,9 +59,8 @@
 # Usage:
 #   super-board-wave-plan.sh --config <config.json> [--items <project-items.json>]
 #                            [--deps <deps.json>]
-# Without --items, fetches live board state via super-board-card.sh items — the
-# item-list shape for ~1 GraphQL point per 100 cards, where `gh project item-list`
-# spends 101 per 100 (fieldValues x four nested connections).
+# Without --items, fetches live board state with super-board-forge.py card list
+# (GitHub: ~1 GraphQL point per 100 cards).
 # Without --deps, derives the graph via super-board-deps.sh. Pass --deps in tests
 # to keep the script offline.
 #
@@ -91,17 +90,20 @@ CONFIG_JSON=$(cat "$CONFIG")
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 printf '%s\n' "$CONFIG_JSON" | python3 "$HERE/super-board-verification-ready.py" --config -
 export SB_REPO_PATH=$(echo "$CONFIG_JSON" | jq -r '.repo.path // "."')
-python3 "$HERE/super-board-github-read.py" --check
+CONFIG_FILE=$(mktemp); trap 'rm -f "$CONFIG_FILE"' EXIT
+printf '%s\n' "$CONFIG_JSON" > "$CONFIG_FILE"
+forge() { python3 "$HERE/super-board-forge.py" "$@" --config "$CONFIG_FILE"; }
+forge run check
 VARIANT=$(echo "$CONFIG_JSON" | jq -r '.variant // ""')
 # 0 or absent = unlimited. A wave is sized by the dependency graph, not a knob.
 MAX_WORKERS=$(echo "$CONFIG_JSON" | jq -r '.max_workers // 0')
-OWNER=$(echo "$CONFIG_JSON" | jq -r '.project.owner')
-NUMBER=$(echo "$CONFIG_JSON" | jq -r '.project.number')
 
 if [ -n "$ITEMS_FILE" ]; then
   ITEMS=$(cat "$ITEMS_FILE")
 else
-  ITEMS=$("$HERE/super-board-card.sh" --owner "$OWNER" --number "$NUMBER" items)
+  # Back into the item-list shape --items takes.
+  ITEMS=$(forge card list | jq '{items: [ .[] | {id, status, title, labels: [(.labels // [])[].name],
+                                                 content: {type, number, title, url}} ]}')
 fi
 
 # `variant` was removed in v3.0.0 (labels route cards now). Absent or "full" is
@@ -118,13 +120,12 @@ esac
 if [ -n "$DEPS_FILE" ]; then
   DEPS=$(cat "$DEPS_FILE")
 else
-  REPO=$(echo "$CONFIG_JSON" | jq -r '.repo.remote // ""' \
-           | sed -E 's#^https?://github\.com/##; s#\.git$##')
-  [ -n "$REPO" ] || { echo "config.repo.remote is required to derive dependencies" >&2; exit 66; }
-  HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+  jq -e '.forge == "gitlab" or (.repo.remote // "") != ""' "$CONFIG_FILE" >/dev/null \
+    || { echo "config.repo.remote is required to derive dependencies" >&2; exit 66; }
+  REPO=$(forge repo get --fields nameWithOwner | jq -r .nameWithOwner)
   # A graph we cannot fetch is not a graph of zero blockers. Fail rather than
   # plan a wave that treats every card as free.
-  DEPS=$("$HERE/super-board-deps.sh" --repo "$REPO" --limit 300) || {
+  DEPS=$("$HERE/super-board-deps.sh" --config "$CONFIG_FILE" --repo "$REPO" --limit 300) || {
     rc=$?; echo "could not derive the dependency graph for ${REPO}" >&2; exit "$rc"; }
 fi
 

@@ -96,12 +96,13 @@ fi
 [ -n "$BIN" ] || die "cannot find super-qa-file-bug.sh — set SUPER_BOARD_BIN or run install.sh" 70
 
 # Router-owned duplicate/adopt writes share the same halt as the child filers.
-GITHUB_READ="$BIN/super-board-github-read.py"
-python3 "$GITHUB_READ" --check || exit $?
-REPO_NAME="${REPO_FLAG[1]:-}"
-if [ -z "$REPO_NAME" ]; then
-  REPO_NAME=$(python3 "$GITHUB_READ" --kind scalar -- repo view --json nameWithOwner --jq .nameWithOwner) || exit $?
-fi
+# One checkout for all of them: the config's, when it names one.
+REPO_PATH=$(jq -r '.repo.path // empty' "$CONFIG")
+case "$REPO_PATH" in /*) [ ! -d "$REPO_PATH" ] || export SB_REPO_PATH="${SB_REPO_PATH:-$REPO_PATH}" ;; esac
+forge() { python3 "$BIN/super-board-forge.py" "$@" --config "$CONFIG"; }
+forge run check || exit $?
+LIVE=(); [ -n "$REMOTE" ] || LIVE=(--live)
+REPO_NAME=$(forge repo get ${LIVE[@]+"${LIVE[@]}"} --fields nameWithOwner | jq -r .nameWithOwner) || exit $?
 case "$REPO_NAME" in */*) ;; *) die "cannot resolve owner/name for collector" 70;; esac
 STATE="$BIN/super-board-collect-state.py"
 LOCK_KEY=$(printf '%s' "$REPO_NAME" | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.read().lower().encode()).hexdigest())')
@@ -141,23 +142,23 @@ if [ -z "$ADOPT" ]; then
 fi
 
 # --- holding column ---------------------------------------------------------
-FIELDS=$(python3 "$GITHUB_READ" --kind fields -- project field-list "$NUMBER" --owner "$OWNER" --format json) || exit $?
+COLUMNS_JSON=$(forge board inspect --columns) || exit $?
 HOLD=""
 for c in Backlog Todo "To do" Triage Inbox; do
-  hit=$(echo "$FIELDS" | jq -r --arg c "$c" '.fields[] | select(.name=="Status") | .options[]? | select(.name==$c) | .name' | head -1)
+  hit=$(echo "$COLUMNS_JSON" | jq -r --arg c "$c" 'first(.columns[] | select(. == $c)) // empty')
   if [ -n "$hit" ]; then HOLD="$hit"; break; fi
 done
 [ -n "$HOLD" ] || die "project ${OWNER}/${NUMBER} has no holding column (Backlog, Todo, To do, Triage, Inbox) — refusing: the filers would fall back to Ready" 65
 
 place() { # $1 = issue url
   local item_id project_id field_id option_id
-  python3 "$GITHUB_READ" --check || return $?
+  forge run check || return $?
   item_id=$(gh project item-add "$NUMBER" --owner "$OWNER" --url "$1" --format json --jq '.id') || return 1
-  python3 "$GITHUB_READ" --check || return $?
+  forge run check || return $?
   project_id=$(gh project view "$NUMBER" --owner "$OWNER" --format json --jq '.id') || return 1
-  field_id=$(echo "$FIELDS" | jq -r '.fields[] | select(.name=="Status") | .id')
-  option_id=$(echo "$FIELDS" | jq -r --arg c "$HOLD" '.fields[] | select(.name=="Status") | .options[] | select(.name==$c) | .id')
-  python3 "$GITHUB_READ" --check || return $?
+  field_id=$(echo "$COLUMNS_JSON" | jq -r .ids.field)
+  option_id=$(echo "$COLUMNS_JSON" | jq -r --arg c "$HOLD" '.ids.options[$c]')
+  forge run check || return $?
   gh project item-edit --id "$item_id" --project-id "$project_id" \
     --field-id "$field_id" --single-select-option-id "$option_id" >/dev/null
 }
@@ -165,11 +166,11 @@ place() { # $1 = issue url
 tag() { # $1 = issue number, rest = labels; best-effort
   local n="$1"; shift
   for l in "$@"; do
-    python3 "$GITHUB_READ" --check || return $?
+    forge run check || return $?
     gh label create "$l" ${REPO_FLAG[@]+"${REPO_FLAG[@]}"} --color 5319E7 --force >/dev/null 2>&1 || true
   done
   for l in "$@"; do
-    python3 "$GITHUB_READ" --check || return $?
+    forge run check || return $?
     gh issue edit "$n" ${REPO_FLAG[@]+"${REPO_FLAG[@]}"} --add-label "$l" >/dev/null 2>&1 || echo "warn: could not label #${n} ${l}" >&2
   done
   return 0
@@ -178,17 +179,17 @@ tag() { # $1 = issue number, rest = labels; best-effort
 # --- adopt ------------------------------------------------------------------
 if [ -n "$ADOPT" ]; then
   if [ "$YES" -ne 1 ]; then echo "would-adopt|#${ADOPT}|${TYPE}|${HOLD}"; exit 0; fi
-  URL=$(python3 "$GITHUB_READ" --kind scalar -- issue view "$ADOPT" ${REPO_FLAG[@]+"${REPO_FLAG[@]}"} --json url --jq .url) || exit $?
-  BOARD=$(python3 "$GITHUB_READ" --kind items -- project item-list "$NUMBER" --owner "$OWNER" --format json --limit 500) || exit $?
+  URL=$(forge issue get "$ADOPT" ${REPO_FLAG[1]:+--repo "${REPO_FLAG[1]}"} --fields url | jq -r .url) || exit $?
+  BOARD=$(forge card list --item-list) || exit $?
   # A matching issue number without its repository URL cannot prove whether
   # this is already our card. Preserve potentially live work until reconciled.
-  AMBIGUOUS=$(printf '%s' "$BOARD" | jq -r --argjson n "$ADOPT" '[.items[] | select(.content.type == "Issue" and .content.number == $n and ((.content.url // "") == ""))] | length') || exit 70
+  AMBIGUOUS=$(printf '%s' "$BOARD" | jq -r --argjson n "$ADOPT" '[.[] | select(.type == "Issue" and .number == $n and ((.url // "") == ""))] | length') || exit 70
   if [ "$AMBIGUOUS" != 0 ]; then
-    python3 "$GITHUB_READ" --halt "Board identity is incomplete for issue #${ADOPT}; reconcile before adoption"
+    forge run halt "Board identity is incomplete for issue #${ADOPT}; reconcile before adoption"
     exit 79
   fi
   # Never reset a card already on the board to Backlog, especially live work.
-  ON_BOARD=$(printf '%s' "$BOARD" | jq -r --arg u "$URL" '[.items[] | select(.content.url == $u)] | length') || exit 70
+  ON_BOARD=$(printf '%s' "$BOARD" | jq -r --arg u "$URL" '[.[] | select(.url == $u)] | length') || exit 70
   if [ "$ON_BOARD" != 0 ]; then echo "$ADOPT"; exit 0; fi
   state begin "$ADOPT" || exit $?
   tag "$ADOPT" "$TYPE" "source:collect" ${EXTRA_LABELS[@]+"${EXTRA_LABELS[@]}"} || { RC=$?; echo "$ADOPT"; exit "$RC"; }
@@ -201,7 +202,7 @@ fi
 # Repo-wide, any label, any state. An open hit is a duplicate; a closed-only hit
 # is a recurrence — file again, but name the issue that claimed the fix.
 # Exact match on a whitespace-delimited token: `err|sentry|441` must not hit `err|sentry|4411`.
-ISSUES_JSON=$(python3 "$GITHUB_READ" --issue-history "$REPO_NAME") || exit $?
+ISSUES_JSON=$(forge issue history --repo "$REPO_NAME" --fields number,state,body) || exit $?
 HITS=$(printf '%s' "$ISSUES_JSON" | jq -r --arg fp "$FP" '[.[] | select(any(.body | splits("\\s+"); . == $fp))] | sort_by(.state != "OPEN") | map("\(.number) \(.state)") | .[]') || exit 70
 
 OPEN_HIT=$(echo "$HITS" | awk '$2=="OPEN"{print $1; exit}')
@@ -209,13 +210,13 @@ CLOSED_HIT=$(echo "$HITS" | awk '$2!="OPEN" && $1!=""{print $1; exit}')
 
 if [ -n "$OPEN_HIT" ]; then
   if [ "$YES" -ne 1 ]; then echo "duplicate|#${OPEN_HIT}|${TYPE}|${TITLE}"; exit 0; fi
-  python3 "$GITHUB_READ" --check || { RC=$?; echo "$OPEN_HIT"; exit "$RC"; }
+  forge run check || { RC=$?; echo "$OPEN_HIT"; exit "$RC"; }
   SEEN=$(state seen "$OPEN_HIT") || exit $?
   if [ "$SEEN" = unchanged ]; then echo "$OPEN_HIT"; exit 0; fi
   state begin "$OPEN_HIT" || exit $?
   gh issue comment "$OPEN_HIT" ${REPO_FLAG[@]+"${REPO_FLAG[@]}"} --body "Seen again by super-collect (${SOURCE}).
 
-$(cat "$BODY_FILE")" >/dev/null 2>&1 || { python3 "$GITHUB_READ" --halt "Collector comment outcome unknown for #${OPEN_HIT}; reconcile before retrying"; echo "$OPEN_HIT"; exit 79; }
+$(cat "$BODY_FILE")" >/dev/null 2>&1 || { forge run halt "Collector comment outcome unknown for #${OPEN_HIT}; reconcile before retrying"; echo "$OPEN_HIT"; exit 79; }
   state success "$OPEN_HIT" || exit $?
   echo "$OPEN_HIT"; exit 0
 fi
@@ -263,7 +264,7 @@ if [ "$RC" -eq 79 ]; then [ -z "$N" ] || echo "$N"; exit 79; fi
 if [ "$RC" -eq 64 ] || [ "$RC" -eq 66 ]; then state known-failure || true; fi
 case "$N" in ''|*[!0-9]*) die "filer failed (exit ${RC})" "$([ "$RC" -ne 0 ] && echo "$RC" || echo 70)" ;; esac
 if [ "$RC" -ne 0 ]; then
-  python3 "$GITHUB_READ" --halt "Collector filing/placement incomplete for #${N}; reconcile before retrying"
+  forge run halt "Collector filing/placement incomplete for #${N}; reconcile before retrying"
   echo "$N"; exit 79
 fi
 tag "$N" "source:collect" "collect:${SOURCE}" ${EXTRA_LABELS[@]+"${EXTRA_LABELS[@]}"} || { RC=$?; echo "$N"; exit "$RC"; }

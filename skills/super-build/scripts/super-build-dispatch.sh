@@ -97,12 +97,16 @@ fi
 
 # Compose the worker prompt: preamble + issue body + working-dir footer
 SB_BIN="$REPO_DIR/.claude/bin"
-ISSUE_JSON=$(python3 "$SB_BIN/super-board-github-read.py" --kind issue -- issue view "$N" --json number,title,body 2>&1) || {
-  echo "error: gh issue view #$N failed:" >&2
-  echo "$ISSUE_JSON" >&2
-  exit 79
+read_issue() {
+  python3 "$SB_BIN/super-board-forge.py" issue get "$N" --fields "$1" || {
+    local rc=$?
+    echo "error: could not read issue #$N" >&2
+    [ "$rc" -ne 3 ] || rc=64   # no such issue; 3 already means "no done-commit" here
+    return "$rc"
+  }
 }
-LABELS_JSON=$(python3 "$SB_BIN/super-board-github-read.py" --kind json -- issue view "$N" --json labels) || exit $?
+ISSUE_JSON=$(read_issue number,title,body) || exit $?
+LABELS_JSON=$(read_issue labels) || exit $?
 CARD_JSON=$(printf '%s' "$ISSUE_JSON" | jq -c --argjson labels "$LABELS_JSON" '[{number:.number,status:"Ready",body:.body,labels:($labels.labels // [])}]')
 SKILLS_RC=0
 printf '%s' "$CARD_JSON" | python3 "$SB_BIN/super-board-skills-ready.py" --root "$REPO_DIR" --host claude --cards - --lane build || SKILLS_RC=$?

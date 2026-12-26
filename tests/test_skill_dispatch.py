@@ -146,7 +146,7 @@ dispatch_lane build 1
     def test_standalone_missing_skills_creates_no_log_or_worktree(self):
         subprocess.run(['git','-C',str(self.root),'-c','user.name=Fixture','-c','user.email=fixture@example.com','commit','--allow-empty','-qm','fixture'],check=True)
         directory=self.root/'.claude/bin';directory.mkdir()
-        for name in ['super-board-github-read.py','super-board-skills-ready.py']:
+        for name in ['super-board-forge.py','super-board-forge-github.py','super-board-github-read.py','super-board-skills-ready.py']:
             shutil.copy2(KIT/'scripts'/name,directory/name)
         self.env.update(REPO_DIR=str(self.root),BASE_BRANCH=subprocess.check_output(['git','-C',str(self.root),'branch','--show-current'],text=True).strip())
         result=subprocess.run(['bash',str(KIT/'skills/super-build/scripts/super-build-dispatch.sh'),'1'],cwd=self.root,env=self.env,text=True,capture_output=True)

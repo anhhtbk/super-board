@@ -27,8 +27,8 @@
 # downgrade a mechanical hold only by naming why the match is a different feature.
 #
 # Cheap by construction: the three list calls run ONCE per invocation however many
-# issues are checked (pass --issues 12,14,15 to batch a wave), plus one `gh issue
-# view` per issue. The worker gh guard runs first when it is installed alongside.
+# issues are checked (pass --issues 12,14,15 to batch a wave), plus one read
+# per issue. The quota guard runs first.
 #
 # Usage:
 #   super-board-preflight.sh --repo <owner/name> --issues <N[,M…]>
@@ -45,8 +45,6 @@
 # Exit 0 ok · 64 usage · 79 required GitHub evidence unavailable (pause the run;
 # a blind pre-flight never says proceed).
 set -euo pipefail
-# Fixed read commands: a malformed payload is GitHub's, so it halts (#32).
-export SB_GITHUB_READ_STRICT=1
 
 REPO=""; ISSUES=""; INFLIGHT=""; FILES=""; THRESHOLD="0.6"
 while [ $# -gt 0 ]; do
@@ -63,21 +61,18 @@ done
 echo "$ISSUES" | grep -Eq '^[0-9]+(,[0-9]+)*$' || { echo "--issues must be numbers: $ISSUES" >&2; exit 64; }
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-if [ -f "$HERE/super-board-gh-guard.sh" ]; then
-  # shellcheck source=/dev/null
-  . "$HERE/super-board-gh-guard.sh"
-  sb_gh_guard_check 200 || exit $?
-fi
+forge() { python3 "$HERE/super-board-forge.py" "$@"; }
+forge run guard 200 --repo "$REPO" || exit $?
 
-MERGED=$(python3 "$HERE/super-board-github-read.py" --kind prs-merged -- pr list --repo "$REPO" --state merged --limit 100 --json number,title,body,url ) || exit $?
-OPEN=$(python3 "$HERE/super-board-github-read.py" --kind prs-open -- pr list --repo "$REPO" --state open --limit 100 --json number,title,body,url,headRefName,files ) || exit $?
-CLOSED=$(python3 "$HERE/super-board-github-read.py" --kind issues-closed -- issue list --repo "$REPO" --state closed --limit 100 --json number,title,body,stateReason ) || exit $?
+MERGED=$(forge change list --repo "$REPO" --state merged --limit 100 --fields number,title,body,url) || exit $?
+OPEN=$(forge change list --repo "$REPO" --state open --limit 100 --fields number,title,body,url,headRefName,files) || exit $?
+CLOSED=$(forge issue list --repo "$REPO" --state closed --limit 100 --fields number,title,body,stateReason) || exit $?
 CARDS="[]"
 [ -n "$INFLIGHT" ] && CARDS=$(cat "$INFLIGHT")
 
 TARGETS="[]"
 for n in ${ISSUES//,/ }; do
-  one=$(python3 "$HERE/super-board-github-read.py" --kind issue -- issue view "$n" --repo "$REPO" --json number,title,body ) || exit $?
+  one=$(forge issue get "$n" --repo "$REPO" --fields number,title,body) || exit $?
   TARGETS=$(jq -c --argjson one "$one" '. + [$one]' <<<"$TARGETS")
 done
 

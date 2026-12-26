@@ -12,18 +12,18 @@ the layout as a single Python pass.
 
 What it does:
   1. Resolve config slug: arg | `.claude/super-board/active` | sole config.
-  2. ONE GraphQL call for project items (number, title, labels, Status).
-  3. ONE `gh issue view` per Blocked card for reason-tag extraction.
+  2. ONE board read (number, title, labels, column), 100 cards a page.
+  3. ONE issue read per Blocked card for reason-tag extraction.
   4. Read today's manifest and pipe everything to the locked-template
      renderer that prints the 80-col snapshot matching the spec in
      references/status.md.
 
 What it does NOT do:
-  - Any GitHub mutations (read-only verb — same forbidden set as the skill).
+  - Any forge mutations (read-only verb — same forbidden set as the skill).
   - Touch the manifest, locks, or worktrees.
   - Wait for or poll workers.
 
-Cross-platform: pure Python 3 stdlib + `gh` CLI. Works on macOS, Linux,
+Cross-platform: pure Python 3 stdlib + super-board-forge.py. Works on macOS, Linux,
 Windows (PowerShell / CMD / Git Bash / WSL). No bash, no jq.
 
 Usage:
@@ -33,20 +33,25 @@ Exit codes:
   0  ok
   64 missing arg + no active marker + no single config
   66 config not found
-  67 gh / network failure
+  67 forge / network failure
 """
 
 from __future__ import annotations
 
 import datetime
+import importlib.util
 import json
 import re
-import subprocess
 import sys
 import time
 import unicodedata
 from pathlib import Path
 from typing import Any, Callable
+
+_spec = importlib.util.spec_from_file_location("super_board_forge", Path(__file__).with_name("super-board-forge.py"))
+assert _spec is not None and _spec.loader is not None
+forge = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(forge)
 
 # Make box-drawing chars render on Windows consoles too.
 try:
@@ -305,14 +310,6 @@ def reason_for(body: str) -> tuple[str, str]:
     return "🚫", "other"
 
 
-def field_status(node: dict[str, Any]) -> str:
-    """Read the `Status` single-select field from a project-item node."""
-    for fv in (node.get("fieldValues", {}).get("nodes") or []):
-        if fv and fv.get("field", {}).get("name") == "Status":
-            return fv.get("name") or "Backlog"
-    return "Backlog"
-
-
 # ───────────────────────────── side-effecting helpers ─────────────────────────────
 
 # Slugs are file-system identifiers (configs/<slug>.json, runs/<date>-<slug>.md),
@@ -347,91 +344,6 @@ def resolve_config_slug(argv: list[str]) -> str:
         return cfgs[0].stem
     print(f"usage: {argv[0]} <config-slug>  (or set .claude/super-board/active)", file=sys.stderr)
     sys.exit(64)
-
-
-def gh(*args: str, check: bool = True) -> str:
-    """Run gh and return stdout. Exits 67 on failure when check=True."""
-    try:
-        proc = subprocess.run(
-            ["gh", *args], capture_output=True, text=True, encoding="utf-8", check=False
-        )
-    except FileNotFoundError:
-        print("gh CLI not found on PATH", file=sys.stderr)
-        sys.exit(67)
-    if proc.returncode != 0:
-        if check:
-            print(f"gh call failed ({' '.join(args[:3])}…)", file=sys.stderr)
-            if proc.stderr.strip():
-                print(proc.stderr.strip(), file=sys.stderr)
-            sys.exit(67)
-        return ""
-    return proc.stdout
-
-
-# ───────────────────────────── GraphQL ─────────────────────────────
-# Targeted query — number, title, labels, Status only. ~3 KB vs. 100+ KB for
-# `gh project item-list --format json` (which slurps every issue body).
-# `repositoryOwner(login:)` is the abstract owner; `... on ProjectV2Owner`
-# picks the `projectV2` field which both User and Organization implement.
-# `$after` is nullable — first page omits the `-F after=…` arg entirely
-# (default null) so we don't have to pass a sentinel value.
-
-ITEMS_QUERY = """
-query($owner:String!, $number:Int!, $after:String) {
-  repositoryOwner(login:$owner) {
-    ... on ProjectV2Owner {
-      projectV2(number:$number) {
-        items(first:100, after:$after) {
-          pageInfo { endCursor hasNextPage }
-          nodes {
-            content { ... on Issue { number title labels(first:20){nodes{name}} } }
-            fieldValues(first:8) {
-              nodes { ... on ProjectV2ItemFieldSingleSelectValue {
-                name field { ... on ProjectV2SingleSelectField { name } } } }
-            }
-          }
-        }
-      }
-    }
-  }
-}
-"""
-
-# Hard ceiling on pagination depth. 20 pages × 100 items = 2000 cards, which
-# is well past any realistic super-board project (the dispatcher's 5000-pt/hr
-# GraphQL budget makes a 20-page snapshot a meaningful chunk of quota). If a
-# project ever exceeds this, we print a truncation warning rather than loop
-# forever on a buggy server response.
-MAX_ITEM_PAGES = 20
-
-
-def paginate_items(
-    fetch: Callable[[str | None], dict[str, Any]],
-    max_pages: int = MAX_ITEM_PAGES,
-) -> tuple[list[dict[str, Any]], bool]:
-    """Walk `fetch(after) → graphql_payload` until pagination is exhausted.
-
-    Pure: no I/O of its own — the `fetch` callable does all I/O. Returns
-    (all_nodes, hit_cap), where `hit_cap` is True iff we stopped because
-    of `max_pages` (i.e., the project is bigger than we surfaced).
-    """
-    all_nodes: list[dict[str, Any]] = []
-    after: str | None = None
-    for _ in range(max_pages):
-        payload = fetch(after)
-        items_section = (
-            ((payload.get("data") or {})
-                .get("repositoryOwner") or {})
-                .get("projectV2") or {}
-        ).get("items") or {}
-        all_nodes.extend(items_section.get("nodes") or [])
-        page_info = items_section.get("pageInfo") or {}
-        if not page_info.get("hasNextPage"):
-            return all_nodes, False
-        after = page_info.get("endCursor")
-        if not after:
-            return all_nodes, False
-    return all_nodes, True
 
 
 # ───────────────────────────── main ─────────────────────────────
@@ -509,55 +421,21 @@ def main() -> int:
         return 66
 
     cfg = json.loads(config_path.read_text())
-    project_owner: str = cfg["project"]["owner"]
-    project_number: int = int(cfg["project"]["number"])
     runs_dir = cfg.get("paths", {}).get("runs_dir", "docs/super-board/runs")
     run_date = datetime.date.today().isoformat()
     manifest_path = Path(runs_dir) / f"{run_date}-{config_slug}.md"
 
-    # ── fetch project items (paginated) ──
-    def fetch_page(after: str | None) -> dict[str, Any]:
-        args = [
-            "api", "graphql",
-            "-f", f"query={ITEMS_QUERY}",
-            "-F", f"owner={project_owner}",
-            "-F", f"number={project_number}",
-        ]
-        if after:
-            # First page leaves `$after` unset → GraphQL defaults to null.
-            args += ["-F", f"after={after}"]
-        out = gh(*args)
-        payload: dict[str, Any] = json.loads(out)
-        if payload.get("errors"):
-            print("graphql returned errors:", file=sys.stderr)
-            for err in payload["errors"]:
-                print(f"  - {err.get('message')}", file=sys.stderr)
-            sys.exit(67)
-        return payload
-
-    items_raw, hit_cap = paginate_items(fetch_page)
-    if hit_cap:
-        print(
-            f"warning: stopped after {MAX_ITEM_PAGES * 100} items — "
-            f"kanban may not show every card",
-            file=sys.stderr,
-        )
-
-    items: list[dict[str, Any]] = []
-    for n in items_raw:
-        c = n.get("content") or {}
-        if not c.get("number"):
-            continue
-        items.append({
-            "number": c["number"],
-            "title": sanitize_title(c.get("title") or ""),
-            "labels": [
-                l["name"]
-                for l in (c.get("labels", {}).get("nodes") or [])
-                if l.get("name")
-            ],
-            "status": field_status(n),
-        })
+    # ── fetch the board ──
+    try:
+        cards = forge.call("card", "list", "--best-effort", "--config", str(config_path),
+                           "--fields", "number,title,labels,status")
+    except forge.ForgeError as error:
+        print(f"board read failed: {error}", file=sys.stderr)
+        return 66 if error.code == forge.CONFIG else 67
+    items: list[dict[str, Any]] = [
+        {**card, "title": sanitize_title(card["title"]), "labels": [label["name"] for label in card["labels"]]}
+        for card in cards
+    ]
 
     by_status: dict[str, list[dict[str, Any]]] = {
         s: sorted([i for i in items if i["status"] == s], key=lambda x: -x["number"])
@@ -571,12 +449,10 @@ def main() -> int:
     reasons: dict[int, str] = {}
     for it in by_status["Blocked"]:
         n = it["number"]
-        out = gh("issue", "view", str(n), "--json", "comments", check=False)
-        if not out:
-            continue
         try:
-            comments = json.loads(out).get("comments") or []
-        except json.JSONDecodeError:
+            comments = forge.call("issue", "get", str(n), "--best-effort", "--config", str(config_path),
+                                  "--fields", "comments")["comments"] or []
+        except forge.ForgeError:
             continue
         comments.sort(key=lambda c: c.get("createdAt", ""))
         body = (comments[-1].get("body") if comments else "") or ""

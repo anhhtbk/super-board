@@ -15,12 +15,12 @@ The interface every super-board script, skill and hook uses to reach a forge (Gi
 
 | Verb | Job |
 |---|---|
-| `card list` | Every card with its column, in board order |
+| `card list` | Every card with its column, in board order. `--item-list` picks the `gh project item-list` read on GitHub and does nothing on GitLab. With `--best-effort` GitHub reads at most 2,000 cards and leaves `url` and `id` null |
 | `card status N` | The column of one card; 3 when it is not on the board |
 | `card add N` | Put an issue on the board in the first column |
 | `card move N <column>` | Move a card already on the board |
 | `issue get N` | One issue |
-| `issue list` | Issues by state and label |
+| `issue list` | Issues by state and label. With `comments` it returns every open issue and its last 8 comments, for the dependency graph |
 | `issue history` | Every issue, open and closed, with its body, for duplicate checks. No cap |
 | `issue comments N` | All comments of an issue |
 | `issue create` | Create an issue |
@@ -57,7 +57,7 @@ The interface every super-board script, skill and hook uses to reach a forge (Gi
 | `auth status` | Is the CLI logged in, and as whom |
 | `auth bot` | GitLab: create the bot, or issue it a new token |
 | `auth renew` | GitLab: renew the bot token |
-| `board inspect` | Read-only check of everything that needs the network |
+| `board inspect` | Read-only check of everything that needs the network. `--columns` returns only `{"columns": [names], "ids": {"field", "options": {name: id}}}`; `ids` is null on GitLab |
 | `board setup` | Create what the board is missing; safe to run again |
 | `help --lane <lane>` | What a lane agent must know ([§6](#6-prose-prompts-and-permissions)) |
 
@@ -207,7 +207,7 @@ On GitHub, resume works as it does today.
 2. `.claude/super-board/active`, if present. It is gitignored, so card worktrees do not have it.
 3. The files in `configs/`, if they all name the same forge and repo.
 
-Configs that disagree exit 66 and ask for `--config`. No config at all behaves like GitHub today. `cleanup-wt.py` treats an error here like a missing `gh`: it skips the change check and keeps the remote branch.
+Configs that disagree exit 66 and ask for `--config`. When they name the same forge, `--repo` answers the question too, and `run` verbs need no answer: the halt file belongs to the checkout. No config at all behaves like GitHub today. `cleanup-wt.py` treats an error here like a missing `gh`: it skips the change check and keeps the remote branch.
 
 **One project, one config.** Two configs with the same `gitlab.url` and `gitlab.project` would share one board: `check` reports it and `run` refuses.
 
