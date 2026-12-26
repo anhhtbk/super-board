@@ -247,7 +247,7 @@ exec "{git}" "$@"
     def push_as_written(self, prose):
         """Run the push command a skill tells its lane to run."""
         text = (ROOT / 'skills/super-qa' / prose).read_text(encoding='utf-8')
-        command = re.search(r'(?:git push|\S*python3 \S*super-board-forge\.py change push)[^\n`&)]*', text)[0]
+        command = re.search(r'(?:git push|(?:python3 )?[\w./-]*super-board-forge\.py change push)[^\n`&)]*', text)[0]
         self.assertExit(0, self.run_cmd('bash', '-c', command))
 
     def test_super_qa_pushes(self):
