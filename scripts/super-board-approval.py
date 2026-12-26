@@ -26,6 +26,7 @@ SHA = re.compile(r"[0-9a-f]{40}\Z")
 SCOPE = re.compile(r"[0-9a-f]{64}\Z")
 BLOCK = re.compile(r"Reason tag:[^\n]*🙋|^approval-request:", re.M)
 DONE = re.compile(r"\s*done[.!]?\s*\Z", re.I)
+WRITERS = ("write", "maintain", "admin")
 
 
 def scope_for(plan):
@@ -49,7 +50,7 @@ def parse_request(comment):
     try:
         value = json.loads(lines[0][len(PREFIX):])
         if (not isinstance(value, dict) or not isinstance(value.get("repo"), str)
-                or not re.fullmatch(r"[^/\s]+/[^/\s]+", value["repo"])
+                or not re.fullmatch(r"[^/\s]+(?:/[^/\s]+)+", value["repo"])
                 or type(value.get("pr")) is not int or value["pr"] < 1
                 or not SHA.fullmatch(value.get("head", ""))
                 or not SCOPE.fullmatch(value.get("scope", ""))):
@@ -76,13 +77,15 @@ def trusted_blocks(comments, permission):
         user = block.get("user") or {}
         if not user.get("login") or user.get("type") not in ("User", "Bot"):
             raise ValueError("requester identity could not be verified")
-        if permission(user["login"]) in ("write", "maintain", "admin"):
+        if permission(user["login"]) in WRITERS:
             result.append(block)
     return result
 
 
-def validate(comments, expected, permission):
-    """Pure verdict; permission(login) is a current repository permission lookup."""
+def validate(comments, expected, permission, approvers=WRITERS):
+    """Pure verdict; permission(login) is a current repository permission lookup, and
+    approvers the permissions whose `done` counts. A comment that answers another one
+    names it in reply_to; where there are no such threads it has none."""
     def hold(why):
         return {"approved": False, "why": why}
 
@@ -105,7 +108,7 @@ def validate(comments, expected, permission):
         if timestamp(request_comment.get("updated_at")) != latest_time:
             return hold("approval request was edited; post a fresh request")
         requester = request_comment.get("user") or {}
-        if not requester.get("login") or permission(requester["login"]) not in ("write", "maintain", "admin"):
+        if not requester.get("login") or permission(requester["login"]) not in WRITERS:
             return hold("requester authority could not be verified")
         if not isinstance(request_comment.get("source"), int) or not request_comment.get("id"):
             return hold("request identity is missing")
@@ -113,12 +116,14 @@ def validate(comments, expected, permission):
             if (not comment.get("id") or not DONE.fullmatch(comment.get("body") or "")
                     or comment.get("source") != request_comment.get("source")):
                 continue
+            if comment.get("reply_to") not in (None, request_comment.get("id")):
+                continue  # `done` to some other question
             created = timestamp(comment.get("created_at"))
             if created <= latest_time or timestamp(comment.get("updated_at")) != created:
                 continue
             author = comment.get("user") or {}
             if (author.get("type") == "User" and author.get("login")
-                    and permission(author["login"]) in ("write", "maintain", "admin")):
+                    and permission(author["login"]) in approvers):
                 return {"approved": True, "why": "trusted human confirmed the current request",
                         "request": request, "requestId": request_comment.get("id"),
                         "approvalId": comment.get("id"), "approver": author["login"]}
@@ -127,14 +132,14 @@ def validate(comments, expected, permission):
         return hold("approval evidence is incomplete or unreadable")
 
 
-class GitHub:
+class Evidence:
     """The evidence of one repository. An answer that is refused or incomplete is a
     ValueError, which never approves; a halted run stays a ForgeError."""
 
     read = None  # tests set it to answer in the forge's place
 
     def __init__(self, repo, config=None):
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+", repo):
             raise ValueError("missing or invalid repository")
         self.repo = repo.lower()
         self.adapter = forge.connect(config, self.repo)
@@ -151,7 +156,7 @@ class GitHub:
             raise ValueError(str(error)) from None
 
     def permission(self, login):
-        if not re.fullmatch(r"[A-Za-z0-9_-]+(?:\[bot\])?", login):
+        if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:\[bot\])?", login):
             return None
         if login not in self.permissions:
             self.permissions[login] = self.ask("user_permission", login=login)["permission"]
@@ -159,6 +164,10 @@ class GitHub:
 
     def comments(self, number):
         return [dict(comment, source=number) for comment in self.ask("issue_comments", number=number)]
+
+    def change_comments(self, number):
+        # GitLab numbers issues and changes apart, so a change's source is negative.
+        return [dict(comment, source=-number) for comment in self.ask("change_comments", number=number)]
 
     def pr(self, number):
         """(head, linked issues) of an open PR, read in one head-pinned snapshot."""
@@ -174,12 +183,22 @@ class GitHub:
         if head is not None and current_head != head:
             return {"approved": False, "headChanged": True, "why": "PR head changed after review"}
         comments = []
-        for source in sorted(issues | {number}):
-            comments.extend(self.comments(source))
+        if self.adapter.one_numbering:
+            issues = issues - {number}
+        reads = [(issue, self.comments) for issue in issues] + [(number, self.change_comments)]
+        for source, read in sorted(reads, key=lambda entry: entry[0]):
+            comments.extend(read(source))
         expected = {"repo": self.repo, "pr": number, "head": current_head}
         if scope is not None:
             expected["scope"] = scope
-        return validate(comments, expected, self.permission)
+        rule = self.ask("approvers", number=number)
+        result = validate(comments, expected, self.permission, rule["roles"])
+        if not result["approved"] and rule["pressed"]:
+            result["pressed"] = rule["pressed"]
+        return result
+
+
+GitHub = Evidence  # the name from before GitLab
 
 
 def main():
@@ -199,7 +218,7 @@ def main():
         return
     if args.deps:
         graph = json.load(sys.stdin)
-        github = GitHub(args.repo, args.config) if args.repo else None
+        github = Evidence(args.repo, args.config) if args.repo else None
         for entry in graph.values():
             entry["needsYouDone"] = False
             entry["approvalRefresh"] = False
@@ -223,7 +242,7 @@ def main():
     if not args.pr or not args.head or not args.plan:
         ap.error("check requires --pr, --head and --plan")
     try:
-        result = GitHub(args.repo, args.config).check(args.pr, args.head, scope_for(json.loads(args.plan)))
+        result = Evidence(args.repo, args.config).check(args.pr, args.head, scope_for(json.loads(args.plan)))
     except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
         result = {"approved": False, "why": "approval evidence could not be verified"}
     print(json.dumps(result))

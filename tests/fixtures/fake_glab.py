@@ -6,11 +6,11 @@ error, never an empty success: a new call must be tried on a real GitLab first.
 A change's lines are the places GitLab takes a note at: {path: [[old or null, new or null], ...]}.
 
 State: url, me (who is logged in, null: nobody), users {name: {id, bot, level}}, project
-{path, default_branch, renamed_from}, labels, boards, issues, changes, branches [names], faults. A fault is
+{path, default_branch, renamed_from, protected [rules], and any setting GitLab shows}, labels, boards, issues, changes, branches [names], faults. A fault is
 {match, writes, times, after, set, down | status, headers, body, stderr}: match is text in
 "METHOD path data", writes takes only writes, times how many calls it takes (absent: all).
 after: GitLab does the call first, then the fault strikes. set: what another agent does to
-an issue at that moment, {issue: number, field: value}; alone, the call is still answered."""
+an issue or change at that moment, {issue: number, field: value}; alone, the call is still answered."""
 import json
 import os
 from pathlib import Path
@@ -25,16 +25,28 @@ NOW = '2026-12-01T10:00:00.000Z'
 
 def note(number, body, author='ann', **more):
     return {'id': number, 'body': body, 'author': author, 'created_at': NOW, 'updated_at': NOW, 'system': False,
-            'resolvable': False, 'resolved': False, 'discussion': f'd{number}', 'position': None, **more}
+            'resolvable': False, 'resolved': False, 'discussion': f'd{number}', 'position': None, 'edited_by': None, **more}
 
 
 def issue(number, title='', **more):
     return {'iid': number, 'title': title, 'description': None, 'state': 'opened', 'labels': [], 'assignees': [], 'notes': [], 'events': [], **more}
 
 
+def rule(name, merge=40, push=40):
+    """A protected-branch rule. merge and push: one level, or the entries GitLab would list."""
+    def entries(given):
+        return given if isinstance(given, list) else [{'access_level': given, 'deploy_key_id': None}]
+    return {'name': name, 'merge_access_levels': entries(merge), 'push_access_levels': entries(push)}
+
+
 def change(number, title='', **more):
+    """status: its detailed_merge_status, or a list of them, one per look, the last for good.
+    behind: the checks that fail behind open threads. pipeline: its status. pressed: who approved.
+    closes: what closes_issues lists, as numbers. While threads are open and the project wants
+    them resolved, that is the status."""
     return {'iid': number, 'title': title, 'description': None, 'state': 'opened', 'labels': [], 'source_branch': f'b{number}', 'target_branch': 'main',
-            'sha': None, 'draft': False, 'merge_commit_sha': None, 'squash_commit_sha': None, 'merged_at': None, 'author': 'ann', 'notes': [], 'diff': '', 'files': [], 'lines': {}, **more}
+            'sha': None, 'draft': False, 'merge_commit_sha': None, 'squash_commit_sha': None, 'merged_at': None, 'author': 'ann', 'notes': [], 'diff': '', 'files': [], 'lines': {},
+            'status': 'mergeable', 'behind': [], 'pipeline': None, 'pressed': [], 'closes': [], **more}
 
 
 def world(**more):
@@ -108,13 +120,39 @@ class Rest:
         return {**shown, 'id': 1000 + found['iid'], 'web_url': self.link('work_items', found['iid']), 'assignees': [self.author(name) for name in found['assignees']]}
 
     def change(self, found):
-        shown = {name: value for name, value in found.items() if name not in ('notes', 'diff', 'files', 'lines')}
+        shown = {name: value for name, value in found.items() if name not in ('notes', 'diff', 'files', 'lines', 'status', 'behind', 'pipeline', 'pressed', 'closes')}
+        shown['project_id'] = 16
         return {**shown, 'id': 2000 + found['iid'], 'web_url': self.link('merge_requests', found['iid']), 'author': self.author(found['author'])}
 
     def note(self, found):
         shown = {**found, 'author': self.author(found['author'])}
         shown.pop('discussion')
+        shown.pop('edited_by')
         return shown if found['position'] else {name: value for name, value in shown.items() if name != 'position'}
+
+    def open_threads(self, entry):
+        return self.state['project'].get('only_allow_merge_if_all_discussions_are_resolved') and any(
+            found['resolvable'] and not found['resolved'] for found in entry['notes'])
+
+    def merge_status(self, entry, look=False):
+        if entry['state'] != 'opened':
+            return 'not_open'
+        if self.open_threads(entry):
+            return 'discussions_not_resolved'
+        if isinstance(entry['status'], str):
+            return entry['status']
+        return entry['status'].pop(0) if look and len(entry['status']) > 1 else entry['status'][0]
+
+    def can_merge(self, entry):
+        """GitLab lets whoever may push merge too, and of several rules the most open one counts."""
+        rules = [rule for rule in self.state['project'].get('protected', []) if re.fullmatch(rule['name'].replace('*', '.*'), entry['target_branch'])]
+        levels = [given['access_level'] for rule in rules for given in rule['merge_access_levels'] + rule['push_access_levels'] if given['access_level'] and not given['deploy_key_id']]
+        return self.state['users'][self.state['me']]['level'] >= (min(levels, default=99) if rules else 30)
+
+    def one_change(self, entry):
+        """GET of a single change says more than the list does."""
+        return {**self.change(entry), 'user': {'can_merge': self.can_merge(entry)}, 'detailed_merge_status': self.merge_status(entry, look=True),
+                'head_pipeline': entry['pipeline'] and {'status': entry['pipeline']}}
 
     def version(self, entry):
         """The newest diff of a change. Its own file list can hold no lines at all, as GitLab's can."""
@@ -196,6 +234,20 @@ class Rest:
             if event:
                 entry['state'] = {'close': 'closed'}[event]
             answer(200, self.issue(entry))
+        if method == 'PUT' and (found := re.fullmatch(r'merge_requests/(\d+)/merge', rest)):
+            entry = item(state['changes'], found[1])
+            sha, squash, _, auto, _ = take('sha', 'squash', 'should_remove_source_branch', 'auto_merge', 'squash_commit_message')
+            if not squash or auto is not False:
+                unknown(f'a merge with {sent}')
+            if not self.can_merge(entry):
+                raise Refused(401, '401 Unauthorized')
+            if self.merge_status(entry) != 'mergeable':
+                raise Refused(405, '405 Method Not Allowed')
+            if sha != entry['sha']:
+                raise Refused(409, 'SHA does not match HEAD of source branch: ' + entry['sha'])
+            never = state['project'].get('squash_option') == 'never'
+            entry.update(state='merged', merged_at=NOW, merge_commit_sha='d' * 40, squash_commit_sha=None if never else 'c' * 40)
+            answer(200, {**self.one_change(entry), 'squash': True})  # it says squash: true even when it did not
         if (method, rest) == ('POST', 'merge_requests'):
             title, text, labels, head, base = take('title', 'description', 'labels', 'source_branch', 'target_branch')
             if head not in state['branches']:
@@ -258,7 +310,10 @@ class Rest:
             answer(200, [self.author(name)] if name in state['users'] else [])
         project, (_, rest) = state['project'], self.inside(path)
         if rest is None:
-            answer(200, {'id': 16, 'path_with_namespace': project['path'], 'default_branch': project['default_branch']})
+            answer(200, {'id': 16, 'path_with_namespace': project['path'], 'default_branch': project['default_branch'], 'squash_option': 'default_off',
+                         **{name: value for name, value in project.items() if name not in ('path', 'protected', 'renamed_from')}})
+        if rest == 'protected_branches':
+            self.page([{'id': number, **rule} for number, rule in enumerate(project.get('protected', []), 1)])
         if rest == 'labels':
             [search] = self.take('search')
             self.page([{'id': number, 'name': label} for number, label in enumerate(state['labels']) if (search or '') in label])
@@ -290,7 +345,11 @@ class Rest:
         kind, number, part = one.groups()
         entry = item(state['issues' if kind == 'issues' else 'changes'], number)
         if part is None:
-            answer(200, (self.issue if kind == 'issues' else self.change)(entry))
+            answer(200, (self.issue if kind == 'issues' else self.one_change)(entry))
+        if part == 'closes_issues' and kind == 'merge_requests':
+            self.page([{'id': 1000 + iid, 'iid': iid, 'project_id': 16} if isinstance(iid, int) else iid for iid in entry['closes']])
+        if part == 'approvals' and kind == 'merge_requests':
+            answer(200, {'approved_by': [{'user': self.author(name)} for name in entry['pressed']]})
         if part == 'notes':
             self.take('sort', 'order_by')
             self.page([self.note(found) for found in entry['notes']])
@@ -298,7 +357,7 @@ class Rest:
             self.page([{'id': number, 'action': action, 'label': label and {'name': label}} for number, action, label in entry['events']])
         if part == 'raw_diffs' and kind == 'merge_requests':
             answer(200, entry['diff'])
-        if part == 'discussions' and kind == 'merge_requests':
+        if part == 'discussions':
             groups = {}
             for found in entry['notes']:
                 groups.setdefault(found['discussion'], []).append(self.note(found))
@@ -313,7 +372,7 @@ def newest(entries):
 # ── GraphQL: enough to return exactly the fields that were asked for ────
 
 def tokens(text):
-    return re.findall(r'[A-Za-z_]\w*|[{}]|\([^)]*\)', text)
+    return re.findall(r'[A-Za-z_]\w*(?::[A-Za-z_]\w*)?|[{}]|\([^)]*\)', text)
 
 
 def selection(words):
@@ -331,11 +390,12 @@ def select(value, fields, variables):
     if isinstance(value, list):
         return [select(entry, fields, variables) for entry in value]
     done = {}
-    for name, (arguments, inner) in fields.items():
+    for shown, (arguments, inner) in fields.items():
+        name = shown.rpartition(':')[2]
         if name not in value:
             raise Refused(200, f"Field '{name}' doesn't exist")
         found = value[name](arguments, variables) if callable(value[name]) else value[name]
-        done[name] = select(connection(found, arguments, variables) if inner and 'nodes' in inner else found, inner, variables)
+        done[shown.partition(':')[0]] = select(connection(found, arguments, variables) if inner and 'nodes' in inner else found, inner, variables)
     return done
 
 
@@ -391,13 +451,26 @@ def graphql(state, sent):
     def bots(arguments, variables):
         return [{'id': f'gid://gitlab/User/{user["id"]}', 'bot': user['bot']} for user in users.values() if f'gid://gitlab/User/{user["id"]}' in variables['ids']]
 
+    def one_note(arguments, variables):
+        number = int(re.search(r'gid://gitlab/Note/(\d+)', arguments)[1])
+        found = next((found for entry in state['issues'] + state['changes'] for found in entry['notes'] if found['id'] == number), None)
+        return found and {'id': f'gid://gitlab/Note/{number}', 'lastEditedBy': found['edited_by'] and {'username': found['edited_by']}}
+
+    def one_change(arguments, variables):
+        if arguments != '(iid:$iid)':
+            unknown(arguments)
+        entry = item(state['changes'], variables['iid'])
+        states = {name: 'SUCCESS' for name in ('NOT_OPEN', 'DRAFT_STATUS', 'CI_MUST_PASS', 'CONFLICT', 'NEED_REBASE')}
+        states.update({name: 'FAILED' for name in entry['behind']}, DISCUSSIONS_NOT_RESOLVED='FAILED' if rest.open_threads(entry) else 'SUCCESS')
+        return {'mergeabilityChecks': [{'identifier': name, 'status': value} for name, value in states.items()]}
+
     if sent['query'].startswith('mutation'):
         assign(state, sent)
     words = tokens(sent['query'])
     words = words[words.index('{') + 1:]
     variables = sent['variables']
     here = variables.get('project', '').lower() == state['project']['path'].lower()
-    root = {'project': {'issues': issues, 'mergeRequests': changes} if here else None, 'users': bots}
+    root = {'project': {'issues': issues, 'mergeRequests': changes, 'mergeRequest': one_change} if here else None, 'users': bots, 'note': one_note}
     try:
         answer(200, {'data': select(root, selection(words), variables)})
     except Refused as error:
@@ -436,7 +509,8 @@ def serve(state, method, where, text):
 
 def strike(fault, state):
     if 'set' in fault:
-        item(state['issues'], fault['set']['issue']).update({name: value for name, value in fault['set'].items() if name != 'issue'})
+        kind = 'issue' if 'issue' in fault['set'] else 'change'
+        item(state[f'{kind}s'], fault['set'][kind]).update({name: value for name, value in fault['set'].items() if name != kind})
     if fault.get('down'):
         return None
     if 'status' in fault:

@@ -444,7 +444,7 @@ The verb comes first. Output is JSON; --fields a,b picks fields (issue: {' '.joi
 change: {' '.join(FIELDS['change'])}).
 
 Verbs of the {lane} lane
-{''.join(usage(verb) for verb in LANES[lane])}
+{''.join(usage(verb) for verb in LANES[lane])}{forge.review_help if lane == 'review' else ''}
 Exit codes
   64  the call was wrong and nothing was sent: fix the call and go on
   3   not found: that issue, PR, column or card does not exist; handle it for this card

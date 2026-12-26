@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from gitlab_case import COLUMNS, URL, LiveCase, api  # noqa: E402
+from gitlab_case import COLUMNS, ROOT, URL, LiveCase, api  # noqa: E402
 
 
 class Reads(LiveCase):
@@ -214,8 +214,8 @@ class Writes(LiveCase):
             self.assertEqual(len([label for label in self.read(number)['labels'] if label.startswith('status::')]), 1)
 
 
-class Changes(LiveCase):
-    """A branch, pushed by the bot and turned into a change, on a machine set up to log in as someone else."""
+class Checkout(LiveCase):
+    """A clone on a machine set up to log in as someone else, which the bot must not do."""
 
     @classmethod
     def setUpClass(cls):
@@ -264,6 +264,14 @@ class Changes(LiveCase):
     def file(self, text):
         (self.root / 'b.md').write_text(text)
         return '--body-file', 'b.md'
+
+    def commit_file(self, name):
+        self.save(f'{name}.txt', ['x'])
+        return self.commit(name)
+
+
+class Changes(Checkout):
+    """A branch, pushed by the bot and turned into a change."""
 
     def pushers(self):
         """{branch: who pushed it last}"""
@@ -347,9 +355,139 @@ class Changes(LiveCase):
         self.assertNotIn('issue-6-x', self.pushers())
         self.assertFalse(self.halt.exists())
 
-    def commit_file(self, name):
-        self.save(f'{name}.txt', ['x'])
-        self.commit(name)
+
+class Gate(Checkout):
+    """super-board-merge-gate.sh, merging with the token of the bot."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.git('remote', 'set-url', 'origin', f'{URL}/{cls.name}.git')
+        cls.owner = api('GET', 'user')['username']
+        cls.env['SB_UNFINISHED_GITLAB'] = '1'
+
+    def setUp(self):
+        self.policy('auto')
+        self.project_is(only_allow_merge_if_all_discussions_are_resolved=False, only_allow_merge_if_pipeline_succeeds=False, squash_option='default_off')
+        self.allow(30)
+
+    def policy(self, default):
+        config = json.loads(self.config.read_text())
+        config.update(base_branch='main', repo={'path': str(self.root)}, verify_commands=['test -f a.txt'], merge_policy={'default': default})
+        self.config.write_text(json.dumps(config))
+
+    def project_is(self, **settings):
+        api('PUT', self.path, **settings)
+
+    def allow(self, level):
+        """Who may merge into main."""
+        api('DELETE', f'{self.path}/protected_branches/main')
+        api('POST', f'{self.path}/protected_branches', name='main', push_access_level=40, merge_access_level=level)
+
+    def opened(self, name, lines=None, draft=False):
+        """(number, sha) of a new change that adds a file, or rewrites a.txt."""
+        self.git('fetch', '-q', 'origin')
+        self.git('switch', '-q', '-c', f'issue-{name}', 'origin/main')
+        if lines:
+            self.save('a.txt', lines)
+        else:
+            self.save(f'{name}.txt', ['x'])
+        sha = self.commit(name)
+        self.data('change', 'push')
+        issue = self.data('issue', 'create', '--title', name, *self.file('x'))['number']
+        number = self.data('change', 'create', '--title', f'Add {name}', *self.file(f'Closes #{issue}'), *(['--draft'] if draft else []))['number']
+        return number, sha, issue
+
+    def gate(self, number, sha, *args):
+        return subprocess.run([ROOT / 'scripts/super-board-merge-gate.sh', '--config', self.config, '--pr', str(number), '--expect-head', sha, *args],
+                              capture_output=True, text=True, cwd=self.root, env=self.env)
+
+    def refuses(self, code, text, number, sha, *args):
+        result = self.gate(number, sha, *args)
+        self.assertExit(code, result)
+        self.assertIn(text, result.stdout + result.stderr)
+        self.assertEqual(api('GET', f'{self.path}/merge_requests/{number}')['state'], 'opened')
+        self.assertFalse(self.halt.exists())
+        return result
+
+    def merges(self, number, sha, *args):
+        self.assertExit(0, self.gate(number, sha, *args))
+        change = api('GET', f'{self.path}/merge_requests/{number}')
+        self.assertEqual((change['state'], change['sha'], change['merge_user']['username']), ('merged', sha, self.bot))
+        self.assertTrue(change['squash_commit_sha'])
+        self.assertFalse(self.halt.exists())
+        return change
+
+    def test_what_stands_in_the_way(self):
+        number, sha, issue = self.opened('one', draft=True)
+        self.refuses(10, 'forge-refused: draft', number, sha)
+        self.assertExit(0, self.forge('change', 'ready', number))
+        self.allow(40)
+        self.refuses(9, 'may not merge into main', number, sha)
+        self.allow(30)
+        self.project_is(squash_option='never')
+        self.refuses(9, 'forbids squashing', number, sha)
+        self.project_is(squash_option='default_off', only_allow_merge_if_pipeline_succeeds=True)
+        self.refuses(10, 'forge-refused: pipeline ', number, sha)
+        for state, text in (('running', 'pipeline_running'), ('failed', 'pipeline ')):
+            api('POST', f'{self.path}/statuses/{sha}', state=state, name='ci', ref='issue-one')
+            self.refuses(10, f'forge-refused: {text}', number, sha, '--dry-run')
+        self.project_is(only_allow_merge_if_pipeline_succeeds=False)
+        self.refuses(6, 'head moved', number, 'b' * 40)
+        change = self.merges(number, sha, '--subject', '✨ [feat] one: add it', '--body-file', self.root / 'b.md')
+        self.git('fetch', '-q', 'origin')
+        self.assertTrue(self.git('log', '-1', '--format=%B', change['squash_commit_sha']).startswith('✨ [feat] one: add it\n\nCloses #'))
+        self.assertEqual(self.git('rev-list', '--count', f'{change["squash_commit_sha"]}^..{change["squash_commit_sha"]}'), '1')
+        self.assertExit(0, self.gate(number, sha))
+        self.assertNotIn('issue-one', [branch['name'] for branch in api('GET', f'{self.path}/repository/branches')])
+        for _ in range(20):
+            if api('GET', f'{self.path}/issues/{issue}')['state'] == 'closed':
+                break
+            time.sleep(0.5)
+        else:
+            self.fail('GitLab did not close the issue')
+
+    def test_a_conflict_is_a_rebase_pass(self):
+        first, first_sha, _ = self.opened('left', ['LEFT', *self.lines])
+        second, second_sha, _ = self.opened('right', ['RIGHT', *self.lines])
+        self.merges(first, first_sha)
+        self.refuses(5, 'conflict', second, second_sha)
+
+    def test_threads_and_author_notes(self):
+        self.project_is(only_allow_merge_if_all_discussions_are_resolved=True, only_allow_merge_if_pipeline_succeeds=True)
+        number, sha, _ = self.opened('two')
+        self.data('change', 'note', number, '--sha', sha, '--path', 'two.txt', '--line', 1, *self.file('<!-- super-board:author-note v1 -->\nPurpose: x'))
+        page = f'{self.path}/merge_requests/{number}'
+        self.refuses(10, 'forge-refused: pipeline ', number, sha)  # behind the note
+        self.project_is(only_allow_merge_if_pipeline_succeeds=False)
+        thread = api('POST', f'{page}/discussions', body='why?')
+        self.refuses(10, 'forge-refused: threads', number, sha)
+        self.assertFalse(any(found['resolved'] for found in self.data('change', 'threads', number)))
+        api('PUT', f'{page}/discussions/{thread["id"]}', resolved=True)
+        self.merges(number, sha)
+        self.assertTrue(all(found['resolved'] for found in self.data('change', 'threads', number)))
+
+    def test_a_person_approves_with_a_comment(self):
+        self.policy('human')
+        number, sha, issue = self.opened('three')
+        page = f'{self.path}/merge_requests/{number}'
+        waits = self.refuses(7, 'human-gate: default', number, sha)
+        [request] = [line for line in waits.stdout.splitlines() if line.startswith('approval-request: ')]
+        self.data('issue', 'comment', issue, *self.file(f'Reason tag: 🙋 needs you\n{request}'))
+        [asked] = self.data('issue', 'comments', issue)
+        self.assertNotIn('reply_to', asked)
+        api('POST', f'{page}/approve')
+        self.assertIn(f'{self.owner} pressed Approve', self.refuses(7, 'human-gate', number, sha).stderr)
+        time.sleep(1.1)
+        self.data('issue', 'comment', issue, *self.file('done'))  # the bot says so
+        self.refuses(7, 'human-gate', number, sha)
+        said = api('POST', f'{self.path}/issues/{issue}/notes', body='done?')
+        said = api('PUT', f'{self.path}/issues/{issue}/notes/{said["id"]}', body='done')
+        self.refuses(7, 'human-gate', number, sha)
+        thread = next(found for found in api('GET', f'{self.path}/issues/{issue}/discussions') if found['notes'][0]['id'] == asked['id'])
+        reply = api('POST', f'{self.path}/issues/{issue}/discussions/{thread["id"]}/notes', body='done')
+        api('POST', f'{self.path}/issues/{issue}/notes/{reply["id"]}/award_emoji', name='thumbsup')
+        self.merges(number, sha)
 
 
 class Limits(LiveCase):

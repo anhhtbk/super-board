@@ -67,6 +67,25 @@ ASSIGN = '''mutation($project:ID!,$iid:String!,$names:[String!]!,$mode:MutationO
 # What GitLab takes for "still a draft" at the start of a title.
 DRAFT = re.compile(r'\A\s*(?:(?:\[draft\]|\(draft\)|draft:|draft\s-\s|draft$)\s*)+', re.I)
 
+# Why GitLab will not merge a change now: its detailed_merge_status, and what the gate calls it.
+# A state that is in neither list is an unknown one, and nothing merges on it.
+BLOCKERS = {'conflict': 'conflict', 'need_rebase': 'need_rebase', 'draft_status': 'draft', 'discussions_not_resolved': 'threads',
+            'ci_must_pass': 'pipeline', 'ci_still_running': 'pipeline_running', 'not_open': 'not_open', **{name: name for name in (
+                'commits_status', 'not_approved', 'requested_changes', 'merge_request_blocked', 'status_checks_must_pass', 'security_policy_violations',
+                'jira_association_missing', 'locked_paths', 'locked_lfs_files', 'title_regex', 'merge_time')}}
+SETTLING = ('checking', 'unchecked', 'preparing', 'approvals_syncing')
+RUNNING = ('created', 'waiting_for_resource', 'preparing', 'pending', 'running', 'scheduled')
+
+# The checks one by one: the status names only the first that fails.
+CHECKS_QUERY = '''query($project:ID!,$iid:String!){project(fullPath:$project){mergeRequest(iid:$iid){mergeabilityChecks{identifier status}}}}'''
+
+AUTHOR_NOTE = '<!-- super-board:author-note v1'
+
+# GitLab's own words for closing an issue: more than GitHub has, and one word may name several.
+ISSUE_REF = r'(?:https?://[^\s#]+/-/(?:issues|work_items)/\d+|(?:[\w.-]+(?:/[\w.-]+)+)?#\d+)'
+CLOSES = re.compile(r'\b(?:clos(?:e[sd]?|ing)|fix(?:e[sd]|ing)?|resolv(?:e[sd]?|ing)|implement(?:s|ed|ing)?):?\s+'
+                    rf'((?:(?:issues?\s+)?{ISSUE_REF}(?:\s*,?\s+and\s+|\s*,\s*|\s+)?)+)', re.I)
+
 BOTS_QUERY = 'query($ids:[ID!]){users(ids:$ids,first:100){nodes{id bot}}}'
 
 
@@ -210,6 +229,22 @@ def locate(diff, side, line):
     return old + away, new + away, None
 
 
+def body_links(body, url, project):
+    """The issues of this project a description closes."""
+    found, home = set(), f'{url}/{project}/-/'.lower()
+    for run in CLOSES.findall(body):
+        for word in re.findall(ISSUE_REF, run):
+            place, _, number = word.rpartition('#') if '#' in word else word.rpartition('/')
+            if place.lower() in ('', project.lower(), f'{home}issues', f'{home}work_items'):
+                found.add(int(number))
+    return found
+
+
+def covers(rule, branch):
+    """Does a protected-branch rule apply? * stands for anything, a slash too; case counts."""
+    return bool(re.fullmatch('.*'.join(map(re.escape, rule.split('*'))), branch, re.S))
+
+
 def person(author):
     author = author or {}
     return {'login': author.get('username'), 'bot': author.get('bot')}
@@ -222,6 +257,11 @@ def tail(gid):
 
 class Adapter:
     name, cli, example_ref, notes = 'GitLab', 'glab', '!12', 'gitlab.md'
+    one_numbering = False
+    review_help = '''
+The merge gate waits up to 30 minutes for a pipeline the project requires. It holds no lock and has sent nothing
+until then. If your host ends a command sooner, run the gate in the background, or start the same command again.
+'''
 
     def __init__(self, board, forge):
         self.board, self.forge = board, forge
@@ -784,12 +824,36 @@ class Adapter:
     def issue_history(self, args):
         return self.read('history_of_issues')
 
-    def read_issue_comments(self, number):
-        return [{'id': note['id'], 'body': note['body'], 'user': {'login': note['author']['username'], 'id': note['author']['id']},
-                 'created_at': note['created_at'], 'updated_at': note['updated_at']} for note in self.notes_of('issues', number)]
+    def read_evidence(self, noun, number):
+        """Every comment with what an approval is judged by: a person or a bot, edited or not, and
+        reply_to, the comment it answers. Notes on lines are talk about code, and left out."""
+        notes = []
+        for discussion in self.many(f'{self.path()}/{noun}/{number}/discussions'):
+            first = discussion['notes'][0]['id']
+            notes += [{**note, 'reply_to': None if note['id'] == first else first} for note in discussion['notes']
+                      if not note['system'] and not note.get('position')]
+        notes.sort(key=lambda note: note['id'])
+        bots = self.bots([note['author'] for note in notes]) if notes else {}
+        edited = self.edited([note['id'] for note in notes if note['updated_at'] != note['created_at']])
+        return [{'id': note['id'], 'body': note['body'], 'created_at': note['created_at'],
+                 'updated_at': note['updated_at'] if note['id'] in edited else note['created_at'], **({'reply_to': note['reply_to']} if note['reply_to'] else {}),
+                 'user': {'login': note['author']['username'], 'id': note['author']['id'],
+                          'type': {True: 'Bot', False: 'User'}.get(bots.get(note['author']['id']))}} for note in notes]
+
+    def edited(self, ids):
+        """Which of these notes someone edited. A reply or an emoji moves updated_at too, but only an edit has an editor."""
+        found = set()
+        for start in range(0, len(ids), 50):
+            some = ids[start:start + 50]
+            data = self.graphql('query{' + ' '.join(f'n{number}:note(id:"gid://gitlab/Note/{number}"){{id lastEditedBy{{username}}}}' for number in some) + '}')
+            found |= {number for number in some if not data[f'n{number}'] or data[f'n{number}']['lastEditedBy']}
+        return found
 
     def issue_comments(self, args):
-        return self.read('issue_comments', args.number)
+        return self.read('evidence', 'issues', args.number)
+
+    def change_comments(self, args):
+        return self.read('evidence', 'merge_requests', args.number)
 
     def routing(self, labels):
         """Labels a caller may set, and that exist: GitLab would create a mistyped one without a word."""
@@ -945,11 +1009,6 @@ class Adapter:
             self.fail(self.forge.USAGE, 'change list --head-prefix reads open changes only')
         return self.read('changes', args.state, args.limit, self.wants_files(args), args.head_prefix, args.search)
 
-    def read_diff(self, number, meta=None):
-        meta = meta or self.read_change(number, files=True)
-        # The JSON list of diffs leaves some files empty without saying so; the raw text does not.
-        return self.reader.validate(self.read_raw_diff(number), 'diff', meta)
-
     def read_raw_diff(self, number):
         return self.get(f'{self.path()}/merge_requests/{number}/raw_diffs')[0].text
 
@@ -961,7 +1020,18 @@ class Adapter:
                 meta = {name: meta[name] for name in ('files', 'additions', 'deletions')}
             except (OSError, ValueError, KeyError, TypeError) as error:
                 self.fail(self.forge.USAGE, f'cannot read --meta: {error}')
-        return self.read('diff', args.number, meta)
+        # The JSON list of diffs leaves some files empty without saying so; the raw text does not.
+        for number in range(1, 4):
+            counts = meta or self.read('change', args.number, True)
+            try:
+                return self.reader.validate(self.read('raw_diff', args.number), 'diff', counts)
+            except ValueError as error:
+                problem = error
+            if self.board.best_effort:
+                break
+            time.sleep(self.pace() * number)
+        # Not a halt: one change too large for GitLab must not stop the board.
+        self.fail(self.forge.REFUSED, f'the diff of !{args.number} is not whole: {problem}', {'reason': 'diff_cut'})
 
     def change_body(self, args):
         if args.body_file is not None:
@@ -1074,6 +1144,181 @@ class Adapter:
         done = self.write('PUT', path, {'resolved': True}, f'Resolve outcome unknown for thread {args.thread}; read change threads before retrying')
         if not all(note['resolved'] for note in done['notes'] if note['resolvable']):
             self.fail(self.forge.REFUSED, f'GitLab answered yes, but thread {args.thread} is not resolved')
+
+    # ── merging ─────────────────────────────────────────────────────────
+    def read_approval(self, number):
+        path = f'{self.path()}/merge_requests/{number}'
+
+        def snapshot():
+            change = self.one(path)
+            return {name: change[name] for name in ('sha', 'state', 'description', 'target_branch', 'project_id')}
+        change = snapshot()
+        issues = {issue['iid'] for issue in self.many(f'{path}/closes_issues') if issue['project_id'] == change['project_id']}
+        if snapshot() != change:
+            raise Problem(f'!{number} changed while it was read')
+        # That list is empty for another target than the default branch, and for a few seconds after opening.
+        issues |= body_links(change['description'] or '', self.url, self.board.repo())
+        return {'headRefOid': change['sha'], 'state': state(change['state']), 'issues': sorted(issues)}
+
+    def change_approval(self, args):
+        return self.read('approval', args.number)
+
+    def read_approvers(self, number):
+        path = f'{self.path()}/merge_requests/{number}'
+        target = self.one(path)['target_branch']
+        rules = [rule for rule in self.many(f'{self.path()}/protected_branches') if covers(rule['name'], target)]
+        # Of several rules GitLab applies the most open one, and who may push may merge.
+        levels = [entry['access_level'] for rule in rules for entry in rule['merge_access_levels'] + rule['push_access_levels']
+                  if not any(entry.get(who) for who in ('deploy_key_id', 'user_id', 'group_id')) and 0 < (entry['access_level'] or 0) <= 50] if rules else [30]
+        least = max(30, min(levels)) if levels else None
+        return {'roles': [name for level, name in ((30, 'write'), (40, 'maintain'), (50, 'admin')) if least and level >= least],
+                'pressed': [entry['user']['username'] for entry in self.one(f'{path}/approvals')['approved_by']]}
+
+    def approvers(self, args):
+        """Not a verb: the roles whose done counts for this change, and who pressed Approve, which never does."""
+        return self.read('approvers', args.number)
+
+    def read_mergeable(self, number):
+        """(would GitLab merge it, why not, the change, the author notes to resolve first)."""
+        path = f'{self.path()}/merge_requests/{number}'
+        change, project = self.one(path), self.one(self.path())
+        status, can = change['detailed_merge_status'], change['user']['can_merge']
+        if state(change['state']) != 'OPEN':
+            return False, 'not_open', change, []
+        if not can:  # the status does not look at who asks
+            return False, 'no_permission', change, []
+        if project['squash_option'] == 'never':
+            return False, 'squash_never', change, []
+        if status == 'mergeable':
+            return True, None, change, []
+        if status in SETTLING:
+            return None, status, change, []
+        why = BLOCKERS.get(status)
+        if not why:
+            raise Problem(f'!{number} has the merge status {status!r}, which super-board does not know', final=True)
+        if why != 'threads':
+            return False, why, change, []
+        open_ones = [discussion for discussion in self.read_discussions(number)
+                     if any(note['resolvable'] and not note['resolved'] for note in discussion['notes'])]
+        me = self.read_user()
+        if not open_ones or not all(self.own_note(discussion, me) for discussion in open_ones):
+            return (False, why, change, []) if open_ones else (None, 'checking', change, [])
+        # Only our own notes are in the way. What else is wrong stands behind them.
+        checks = self.project(CHECKS_QUERY, iid=str(number))['mergeRequest']['mergeabilityChecks']
+        states = {check['identifier'].lower(): check['status'] for check in checks}
+        if 'CHECKING' in states.values():
+            return None, 'checking', change, []
+        failed = [name for name, value in states.items() if value == 'FAILED' and name != 'discussions_not_resolved']
+        if unknown := [name for name in failed if name not in BLOCKERS]:
+            raise Problem(f'!{number} fails the merge check {unknown[0]!r}, which super-board does not know', final=True)
+        if failed:
+            why = next((name for name in ('conflict', 'need_rebase') if name in failed), BLOCKERS[failed[0]])
+            running = why == 'pipeline' and (change.get('head_pipeline') or {}).get('status') in RUNNING
+            return False, 'pipeline_running' if running else why, change, []
+        return True, None, change, [discussion['id'] for discussion in open_ones]
+
+    @staticmethod
+    def own_note(discussion, me):
+        """An author note super-board wrote and nobody answered."""
+        return all(note['author']['username'] == me and AUTHOR_NOTE in note['body'] for note in discussion['notes'] if not note['system'])
+
+    def mergeable(self, number, wait=lambda found: found[0] is None):
+        """GitLab works the answer out in the background, so ask until it has one."""
+        for _ in range(15):
+            found = self.read('mergeable', number)
+            if not wait(found) or self.board.best_effort:
+                return found
+            time.sleep(self.pace() * 2)
+        return found
+
+    def unsettled(self, number, why):
+        self.halt(f'GitLab still says {why!r} when asked if !{number} can be merged; the state is not known', 15,
+                  {'read': 'mergeable', 'arguments': [number], 'repo': self.board.repo()})
+
+    def change_mergeable(self, args):
+        yes, why, change, _ = self.mergeable(args.number)
+        if yes is None and not self.board.best_effort:
+            self.unsettled(args.number, why)
+        return {'mergeable': yes, 'reason': why, 'headRefOid': change['sha']}
+
+    def change_merge(self, args):
+        """Squash exactly args.sha into the target. Sent once, and believed only when GitLab shows the result."""
+        self.check()
+        yes, why, change, own = self.mergeable(args.number)
+        self.same_head(change, args.sha)
+        if yes is None:
+            self.unsettled(args.number, why)
+        if change['state'] == 'merged':  # by someone else: this call sent nothing
+            return print('already merged at that commit', file=sys.stderr)
+        if not yes:
+            self.refuse_merge(args.number, why)
+        for thread in own:
+            self.change_resolve(self.forge.SimpleNamespace(number=args.number, thread=thread))
+        if own:
+            yes, why, change, own = self.mergeable(args.number, lambda found: found[0] is None or bool(found[3]))
+            self.same_head(change, args.sha)
+            if not yes or own:
+                self.refuse_merge(args.number, why or 'threads')
+        text = self.text_of(args.body_file) if args.body_file else ''
+        message = '\n\n'.join(part for part in (args.subject or (text and change['title']), text) if part)
+        data = {'sha': args.sha, 'squash': True, 'should_remove_source_branch': True, 'auto_merge': False,
+                **({'squash_commit_message': self.plain(message)} if message else {})}
+        try:
+            made = self.deliver(['-X', 'PUT', f'{self.path()}/merge_requests/{args.number}/merge'], data)
+        except Unclear as problem:
+            return self.reconcile(args, str(problem))
+        except self.forge.ForgeError as error:
+            if error.code not in (self.forge.CONFIG, self.forge.REFUSED):
+                raise
+            return self.refused_merge(args, error)
+        if made.get('state') != 'merged':
+            return self.reconcile(args, f'GitLab took the merge, but the change reads {made.get("state")!r}')
+        self.proven(made, args)
+
+    def same_head(self, change, sha):
+        if change['sha'] != sha:
+            self.fail(self.forge.REFUSED, f'the head is now {change["sha"]}', {'reason': 'head_moved'})
+
+    def refuse_merge(self, number, why, said=''):
+        reason = 'no_permission' if why == 'no_permission' else 'not_ready'
+        self.fail(self.forge.REFUSED, f'GitLab does not merge !{number}: {why}{said and f" ({said})"}', {'reason': reason, 'cause': why})
+
+    def refused_merge(self, args, error):
+        """GitLab said no, so nothing was merged by this call. Find out why; its status can lag behind."""
+        if error.code == self.forge.CONFIG:  # GitLab answers 401 both for a dead login and for no right to merge
+            try:
+                self.attempt('user', ())
+            except Problem:
+                raise error from None
+        yes, why, change, _ = self.mergeable(args.number)
+        self.same_head(change, args.sha)
+        if change['state'] == 'merged':
+            return print('already merged at that commit', file=sys.stderr)
+        self.refuse_merge(args.number, 'no_permission' if error.code == self.forge.CONFIG else why or 'refused', str(error))
+
+    def reconcile(self, args, problem):
+        """The answer was lost. Look until the change is merged, or it is certain that nothing more comes."""
+        for _ in range(10):
+            change = self.read('merge_result', args.number)
+            if change['state'] == 'merged':
+                print('merge response was lost; GitLab confirms the merge', file=sys.stderr)
+                return self.proven(change, args)
+            if change['state'] == 'opened':
+                self.same_head(change, args.sha)
+            time.sleep(self.pace() * 2)
+        self.halt(f'Merge outcome unknown for !{args.number}: {problem}. GitLab has not confirmed a merge; look at it before restarting. No merge was retried')
+
+    def read_merge_result(self, number):
+        change = self.one(f'{self.path()}/merge_requests/{number}')
+        return {name: change[name] for name in ('state', 'sha', 'squash_commit_sha', 'merge_commit_sha')}
+
+    def proven(self, change, args):
+        """Merged is not enough: it must be the reviewed commit, and squashed."""
+        if change.get('sha') != args.sha:
+            self.halt(f'!{args.number} was merged at {change.get("sha")}, not at the reviewed {args.sha}; look at the target branch before restarting')
+        if not change.get('squash_commit_sha'):
+            self.halt(f'!{args.number} was merged, but GitLab names no squash commit: its commits may all be on the target branch. '
+                      'Look at it, and at the squash setting of the project, before restarting')
 
     def change_push(self, args):
         return self.git.push(args.worktree)

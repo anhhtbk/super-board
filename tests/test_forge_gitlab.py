@@ -142,7 +142,10 @@ class Complete(GitLabCase):
         files = [{'path': 'a.txt', 'additions': 1, 'deletions': 0}]
         diff = 'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -0,0 +1 @@\n+a\n'
         self.has(changes=[change(6, sha=SHA, files=files, diff='')])
-        self.halts('change', 'diff', '6', calls=9)
+        self.calls()
+        cut = self.forge('change', 'diff', '6')
+        self.assertExit(69, cut, 'not whole')
+        self.assertEqual((json.loads(cut.stdout), len(self.sent()), self.halt.exists()), ({'reason': 'diff_cut'}, 9, False))
         self.has(changes=[change(6, sha=SHA, files=files, diff=diff)])
         (self.root / 'meta.json').write_text(json.dumps({'files': files, 'additions': 1, 'deletions': 0}))
         self.calls()

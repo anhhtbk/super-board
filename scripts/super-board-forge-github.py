@@ -159,6 +159,7 @@ REFUSED = re.compile(r'HTTP 4\d\d|already exists|No commits between|must first p
 
 class Adapter:
     name, cli, example_ref, notes = 'GitHub', 'gh', '#12', 'github.md'
+    one_numbering = True  # issues and PRs share their numbers
 
     def __init__(self, board, forge):
         self.board, self.forge = board, forge
@@ -650,6 +651,13 @@ class Adapter:
         if base != default:
             issues |= body_links(body, repo)
         return {'headRefOid': head, 'state': state, 'issues': sorted(issues)}
+
+    def approvers(self, args):
+        """Not a verb. A branch rule that asks for more is GitHub's to enforce, so nothing is read here."""
+        return {'roles': ['write', 'maintain', 'admin'], 'pressed': []}
+
+    def change_comments(self, args):
+        return self.issue_comments(args)
 
     def change_mergeable(self, args):
         """GitHub's own answer covers text conflicts only and the gate never used it: null."""

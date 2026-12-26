@@ -22,7 +22,7 @@ The interface every super-board script, skill and hook uses to reach a forge (Gi
 | `issue get N` | One issue |
 | `issue list` | Issues by `--state` and `--label`. With `comments` it returns every open issue and its last 8 comments, for the dependency graph |
 | `issue history` | Every issue, open and closed, with its body, for duplicate checks. No cap |
-| `issue comments N` | All comments of an issue |
+| `issue comments N` | All comments of an issue. On GitLab a comment inside a thread also has `reply_to`, the id of the first one |
 | `issue create` | Create an issue |
 | `issue edit N` | Replace the title or the body, for `super-board lint` |
 | `issue comment N` | Post a comment; `--edit <id>` edits one in place |
@@ -32,7 +32,7 @@ The interface every super-board script, skill and hook uses to reach a forge (Gi
 | `issue close N` | Close an issue; `--dropped` marks it as intentionally not done |
 | `change get N` | One change |
 | `change list` | Changes by state; `--search <words>` for merged ones; `--head-prefix <p>` for the numbers of the open ones on branches that start with `p` |
-| `change diff N` | The full diff, checked for completeness. `--meta <file>` passes the output of `change get` with the file list and counts, so they are not read again |
+| `change diff N` | The full diff, checked for completeness. `--meta <file>` passes the output of `change get` with the file list and counts, so they are not read again. On GitLab a diff that stays shorter than its file list is 69 with `{"reason": "diff_cut"}`, so one large change does not halt the board |
 | `change create` | Open a change |
 | `change ready N` | Take a change out of draft |
 | `change body N` | Read or write the body; `super-board-pr-body.sh` calls it to rewrite one block |
@@ -41,7 +41,7 @@ The interface every super-board script, skill and hook uses to reach a forge (Gi
 | `change threads N` | Author notes and review threads: place, ids, authors, whether resolved |
 | `change resolve N <thread>` | Resolve one thread |
 | `change approval N` | `{"headRefOid", "state", "issues"}` read in one piece: the start of the evidence the approval check needs. The rest is `issue comments` and `user permission` |
-| `change mergeable N` | Whether the forge would accept a merge, and why not. Sends no extra `gh` command on GitHub |
+| `change mergeable N` | `{"mergeable", "reason"}`: whether the forge would accept a merge, and why not; on GitLab also `headRefOid`. Both are `null` on GitHub, which is not asked |
 | `change merge N` | Squash-merge, pinned to a SHA. Called only by the merge gate |
 | `change history --since <date> --max <n>` | Merged changes with their discussion, for `super-collect` |
 | `change push` | Push the checked-out branch ([§7](#7-push-and-prune)) |
@@ -99,7 +99,7 @@ The interface every super-board script, skill and hook uses to reach a forge (Gi
 | 69 | The forge returned an error or clearly refused | Handle it for that card; do not resend a write |
 | 79 | Halted | Stop calling the forge. Keep claims, worktree, card and approval |
 
-`change merge` returns 69 with JSON `{"reason": "head_moved" | "not_ready" | "no_permission"}` when GitLab clearly refuses, and 79 when the outcome is unclear.
+`change merge` returns 69 with JSON `{"reason": "head_moved" | "not_ready" | "no_permission"}` when GitLab clearly refuses, with `cause` naming what GitLab said (`draft`, `conflict`, …), and 79 when the outcome is unclear.
 
 ### The merge gate (`super-board-merge-gate.sh`)
 

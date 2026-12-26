@@ -45,7 +45,7 @@ let halted = false
 const FORGE = '.claude/bin/super-board-forge.py'
 const FORGE_CALLS = (lane) => [
   `Before any forge call, run ${FORGE} help --lane ${lane} --config "${input.configPath}" and follow it: it lists this lane's verbs, fields and exit codes for this board's forge. Call the forge only through those verbs.`,
-  `Verification-readiness exit 9 means missing/unusable config.verify_commands: preserve card/worktree/approval/claims, report status=halted (preflight verdict=halted), stop dispatch, repair project configuration before explicit restart; no Build bounce or automatic retries.`,
+  `Verification-readiness exit 9 means missing/unusable config.verify_commands (from the merge gate on GitLab also: no right to merge, or squashing forbidden): preserve card/worktree/approval/claims, report status=halted (preflight verdict=halted), stop dispatch, repair project configuration before explicit restart; no Build bounce or automatic retries.`,
   `Exit 79 means the run is halted. Check ${FORGE} run check before any forge write, migration, or merge. On exit 79 preserve worktree/card/approval/claims, make no more forge calls, and report status=halted (preflight verdict=halted). Exit 64 means that one call was wrong and nothing was sent: fix the call, do not halt. Never retry a mutation. Config: ${input.configPath}.`,
 ].join('\n')
 
@@ -119,6 +119,7 @@ const REVIEW_MEMORY = [
   // Merge policy + migrations live in the gate (run.md → Merge protocol step 5).
   `Merge only via super-board-merge-gate.sh. Exit 7 = merge_policy says a human merges (money/auth/schema/size): Blocked with the 🙋 template quoting its human-gate lines; To unblock = merge it yourself, or comment done to approve.`,
   `Exit 8 = 🙋 needs you (migration for a DB the robot may not touch, failed migrate, declared human step): Blocked with the 🙋 template, exact commands from its needs-you lines, label needs-you.`,
+  `Exit 10 = GitLab does not merge this change (draft, open thread, required pipeline): Blocked with the §4 template quoting its forge-refused line, status=blocked, never halted.`,
 ]
 
 // Budget (rate-limit-etiquette.md). Measured on GitHub 2026-10-04: a 3-card wave

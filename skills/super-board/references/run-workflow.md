@@ -260,6 +260,10 @@ Repeat until a done condition or halt gate fires:
    For a read halt, follow "Required evidence" above. Otherwise,
    for EVERY card in the wave, release the assignee
    (`.claude/bin/super-board-forge.py issue release <n>`, idempotent).
+   A PR a person merged into a branch other than the default one leaves its issue open. For
+   each card in Review or Blocked whose PR reads `MERGED` (`change get <pr> --fields
+   state,mergeCommit`), finish run.md → Merge protocol steps 3 and 4: prove the commit is on
+   the base, close the issue, `card move <n> Done`.
    Append one line per card to the run manifest
    `docs/super-board/runs/<date>-<slug>.md`:
    `| #N | <lanesRun> | <finalStatus> | <column> | <detail> |`.

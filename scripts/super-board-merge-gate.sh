@@ -84,6 +84,12 @@
 #      the gate, which then skips the policy check and merges.
 #   9  verification-readiness: repair config.verify_commands and restart; preserve
 #      card/worktree/approval state. Never bounce to Build or retry a rebase.
+#      On GitLab also: the login may not merge into the base, or the project
+#      forbids squashing. The line it prints says which.
+#   10 GitLab only: GitLab does not merge this change, and waiting will not help —
+#      a draft, an open thread, a required pipeline that is red, missing or still
+#      running after 30 minutes. Stdout has `forge-refused: <reason> — <what>`; the
+#      card → Blocked with that line, and the board goes on.
 #   64, 66  called wrongly; unusable config or login
 #   79 required GitHub evidence unavailable: local run halt; preserve card and
 #      approval state, stop dispatch, and explicitly restart after diagnosis.
@@ -144,7 +150,12 @@ fi
 CONFIG_JSON=$(cat "$CONFIG")
 printf '%s\n' "$CONFIG_JSON" | python3 "$HERE/super-board-verification-ready.py" --config -
 BASE=$(echo "$CONFIG_JSON" | jq -r '.base_branch // "main"')
-REPO=$(echo "$CONFIG_JSON" | jq -r '.repo.remote // ""' | sed -E 's#^https?://github\.com/##; s#\.git$##')
+FORGE=$(echo "$CONFIG_JSON" | jq -r '.forge // "github"')
+if [ "$FORGE" = gitlab ]; then
+  REPO=$(echo "$CONFIG_JSON" | jq -r '.gitlab.project // ""')
+else
+  REPO=$(echo "$CONFIG_JSON" | jq -r '.repo.remote // ""' | sed -E 's#^https?://github\.com/##; s#\.git$##')
+fi
 REPO_PATH=$(echo "$CONFIG_JSON" | jq -r '.repo.path // "."')
 export SB_REPO_PATH="$REPO_PATH"
 # Read with a while-loop rather than `mapfile`: macOS ships bash 3.2 and every
@@ -165,6 +176,50 @@ LOCK_DIR="${REPO_PATH}/.claude/super-board/inflight/merge.lock"
 mkdir -p "$(dirname "$LOCK_DIR")"
 
 say() { echo "[merge-gate #${PR}] $*" >&2; }
+
+# ---- would the forge merge it? ---------------------------------------------
+# GitLab refuses a merge for reasons git knows nothing about, and says which.
+# GitHub is not asked: its answer covers text conflicts, which the check below finds.
+refused() { # <reason> → the exit code of the table above
+  local what
+  case "$1" in
+    conflict|need_rebase)
+      say "GitLab says: $1. This is a rebase pass for the Builder lane, not a Blocked card"; exit 5 ;;
+    no_permission)
+      echo "verification-readiness: this login may not merge into ${BASE}. Allow its role in the protected-branch rule of ${BASE}, then restart the board. Nothing was merged." >&2; exit 9 ;;
+    squash_never)
+      echo "verification-readiness: the GitLab project forbids squashing. Set 'Squash commits when merging' to Allow or higher, then restart the board. Nothing was merged." >&2; exit 9 ;;
+    draft) what="it is still a draft" ;;
+    threads) what="a review thread is open, and the project wants every one resolved" ;;
+    pipeline) what="the project requires a green pipeline; this one failed, was canceled or skipped, or there is none" ;;
+    pipeline_running) what="the project requires a green pipeline, and it is still running" ;;
+    *) what="GitLab does not merge it" ;;
+  esac
+  echo "forge-refused: $1 — $what"
+  say "GitLab does not merge this change ($1) — card → Blocked with the line above"
+  exit 10
+}
+PIPELINE_WAIT=1800
+# Returns when nothing stands in the way, or when the guards below say it better.
+# A pipeline is waited for only without the lock: nothing is held and nothing is
+# written then, so a wait that is cut off can simply be started again.
+ask_forge() { # <seconds to wait for a running pipeline>
+  local now reason waited=0
+  NOT_OPEN=false
+  [ "$FORGE" = gitlab ] || return 0
+  while :; do
+    now=$(forge change mergeable "$PR") || exit $?
+    reason=$(echo "$now" | jq -r '.reason // empty')
+    [ -n "$reason" ] || return 0
+    [ "$reason" != not_open ] || { NOT_OPEN=true; return 0; }
+    case "$(echo "$now" | jq -r '.headRefOid')" in "$EXPECT_HEAD"*) : ;; *) return 0 ;; esac
+    [ "$reason" = pipeline_running ] && [ "$waited" -lt "$1" ] || refused "$reason"
+    [ $(( waited % 300 )) -ne 0 ] || say "waiting for the pipeline (${waited}s of at most $1s; no lock is held)"
+    sleep 30; waited=$(( waited + 30 ))
+  done
+}
+[ "$DRY" -eq 0 ] || PIPELINE_WAIT=0
+ask_forge "$PIPELINE_WAIT"
 
 # ---- the mutex -------------------------------------------------------------
 # mkdir is atomic: it succeeds for exactly one caller and fails for the rest.
@@ -233,7 +288,13 @@ read_metadata() { forge change get "$PR" --fields labels,files,additions,deletio
 # Outside $SCRATCH: `git worktree add` below needs that directory empty.
 META=$(mktemp); DIFF=$(mktemp)
 read_metadata
-forge change diff "$PR" --meta "$META" > "$DIFF"
+RC=0
+forge change diff "$PR" --meta "$META" > "$DIFF" || RC=$?
+if [ "$RC" -eq 69 ] && [ "$(jq -r '.reason // empty' "$DIFF" 2>/dev/null)" = diff_cut ]; then
+  echo "human-gate: diff — GitLab did not give the whole diff, so nothing could check what it changes"
+  say "a human reviews and merges this one; a done cannot approve what nobody could read"; exit 7
+fi
+[ "$RC" -eq 0 ] || exit "$RC"
 PLAN=$(python3 "$HERE/super-board-merge-policy.py" --config "$CONFIG" --meta "$META" --diff "$DIFF") || {
   echo "human-gate: policy — could not classify the PR (unreadable metadata)"
   say "merge policy could not be evaluated — a human merges this one"; exit 7; }
@@ -246,6 +307,9 @@ approval_check() {
     --head "$HEAD_SHA" --plan "$PLAN") || APPROVAL='{"approved":false}'
   forge run check || exit $?
   APPROVED=$(echo "$APPROVAL" | jq -r '.approved // false')
+  local pressed
+  pressed=$(echo "$APPROVAL" | jq -r '.pressed // [] | join(", ")')
+  [ -z "$pressed" ] || say "${pressed} pressed Approve. The button does not count here: comment done after the request"
 }
 approval_request() {
   python3 "$HERE/super-board-approval.py" --request --config "$CONFIG" --repo "$REPO" --pr "$PR" \
@@ -286,6 +350,12 @@ done
 say "verified green against ${BASE} (${#VERIFY[@]} command(s))"
 
 forge run check
+ask_forge 0
+if [ "$NOT_OPEN" = true ]; then
+  say "the change was merged or closed by someone else during verification"
+  [ "$(forge change get "$PR" --fields state | jq -r .state)" = MERGED ] && exit 0
+  exit 3
+fi
 
 # ---- migrations (inside the lock, after the build proof) -------------------
 # Run the configured migrate command for every allowed env, from the verified
@@ -357,5 +427,8 @@ if [ "$RC" -eq 69 ] && [ "$(echo "$ANSWER" | jq -r '.reason // empty')" = head_m
   say "head moved during the gate: the PR head is no longer the verified ${HEAD_SHA}"
   say "the review evidence is void — send the card back to Review"
   exit 6
+fi
+if [ "$FORGE" = gitlab ] && [ "$RC" -eq 69 ]; then
+  refused "$(echo "$ANSWER" | jq -r '.cause // .reason // "refused"')"
 fi
 exit "$RC"

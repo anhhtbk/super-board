@@ -354,7 +354,8 @@ two complete builds. In order, no shortcuts:
    commit bullets and `Closes #N` — writing-standard.md § 1). Exit 6 = the head moved after review → your evidence is void;
    leave the card in **Review** with a `[reviewer]` comment naming both shas.
    The gate owns the merge decision (config `merge_policy`, `migrations`):
-   - **Exit 9 — verification-readiness.** Halt the run; preserve card, approval, claims, and worktree. Configure `verify_commands` with the owning project's real checks and restart explicitly. No bounce to Build, rebase retry, approval request, or bare merge.
+   - **Exit 9 — verification-readiness.** Halt the run; preserve card, approval, claims, and worktree. Configure `verify_commands` with the owning project's real checks and restart explicitly. No bounce to Build, rebase retry, approval request, or bare merge. On GitLab also: this login may not merge into the base, or the project forbids squashing; the gate's line names the setting to repair.
+   - **Exit 10 — GitLab does not merge it** (GitLab only): a draft, an open thread, or a required pipeline that is red, missing or still running after 30 minutes. Card → **Blocked** with the §4 Block template; `Why blocked` quotes the gate's `forge-refused:` line. The board goes on.
    - **Exit 7 — a human merges.** `merge_policy` matched (money / auth / schema label,
      path or added-line keyword; a diff over `auto_max_lines`, default 400 — "big PR — please
      review"; `default: "human"`). `schema` means destructive only (DROP / TRUNCATE / RENAME);

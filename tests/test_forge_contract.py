@@ -193,6 +193,15 @@ class GitLabWorld:
         sent = [json.loads(call[-1]['stdin'])['variables'] for call in self.written()]
         return [{'APPEND': '+', 'REMOVE': '-'}[given['mode']] + ','.join(given['names']) for given in sent]
 
+    def merge_answers(self, ok, state='OPEN', head=SHA):
+        """A merge whose answer is lost, and how the change reads afterwards."""
+        now = {'change': 12, 'state': {'OPEN': 'opened', 'MERGED': 'merged'}[state], 'sha': head, 'squash_commit_sha': MOVED if state == 'MERGED' else None}
+        self.healthy(changes=[gitlab.change(12, 'Add export', sha=SHA)], faults=[] if ok else [{'match': '/merge ', 'writes': True, 'set': now, 'down': True}])
+
+    def merges(self):
+        """The SHA of every merge asked for since the last look."""
+        return [json.loads(call[-1]['stdin'])['sha'] for call in self.case.calls() if call[-1]['stdin'] and call[4:5] and call[4].endswith('/merge')]
+
     def logged_in(self, login):
         self.healthy(me=login)
 
@@ -571,7 +580,7 @@ class GitHubContract(CardWrites, ChangeWrites, Gate, Reads, ForgeCase):
         self.assertEqual(self.calls(), [])
 
 
-class GitLabContract(CardWrites, ChangeWrites, Reads, ForgeCase):
+class GitLabContract(CardWrites, ChangeWrites, Gate, Reads, ForgeCase):
     World = GitLabWorld
 
 

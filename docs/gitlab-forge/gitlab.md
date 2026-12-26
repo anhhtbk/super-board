@@ -108,7 +108,7 @@ Lost is exit 11. Both sides losing is normal; the card waits for the next wave. 
 - `merge_method: merge` is recommended and gives two commits: the squash and the merge commit.
 - `ff` is accepted. A branch that is behind exits 5, is rebased in Build, and its new SHA is reviewed again.
 
-**When GitLab will not merge.** Checked twice: at the start, and right before migrations. Each row needs an offline test.
+**When GitLab will not merge.** Checked twice: at the start, and right before migrations. Each row needs an offline test. The gate prints `forge-refused: <reason> — <what>` with exit 10.
 
 | Cause | Gate exit |
 |---|---|
@@ -119,8 +119,9 @@ Lost is exit 11. Both sides losing is normal; the card waits for the next wave. 
 
 - HTTP answers from the merge call: 401 means no right to merge, 405 not ready, 409 the SHA does not match. `detailed_merge_status` gives the reason but is updated a little later.
 - That status ignores the caller's rights; read `user.can_merge` for those.
+- The status names only the first failing check. When that is our own author notes, `mergeabilityChecks` (GraphQL) shows what stands behind them, before anything is resolved.
 
-**Pipelines** follow the project's settings; super-board adds no rule. If a pipeline is required and running, wait up to 30 minutes, **before** taking the merge lock. That is a new GitLab-only step ahead of the lock. In a project that does not require pipelines, a change with a failed one merges.
+**Pipelines** follow the project's settings; super-board adds no rule. If a pipeline is required and running, wait up to 30 minutes, **before** taking the merge lock. The wait holds nothing and has sent nothing, so on a host that ends long commands (Claude Code: 10 minutes in the foreground) the gate runs in the background or is started again. That is a new GitLab-only step ahead of the lock. In a project that does not require pipelines, a change with a failed one merges.
 
 **Safety six.** If any of these is not certain, the gate stops. Each needs at least one offline test that refuses and proves no merge was sent. Items 2 and 6 show only after sending, so their tests prove that super-board halts and does not resend.
 
@@ -131,9 +132,9 @@ Lost is exit 11. Both sides losing is normal; the card waits for the next wave. 
 5. Every comment, label, file and diff was read. If GitLab cut the diff short, a person merges (exit 7).
 6. It is known for certain whether the change merged.
 
-**Author notes** stay open. Only if the project requires resolved threads, the gate resolves them right before merging, and only notes super-board wrote that nobody answered. It touches no other thread; an open one refuses the merge.
+**Author notes** stay open. Only if the project requires resolved threads, the gate resolves them right before merging, and only notes super-board wrote that nobody answered: every comment in the thread is by this login and carries the author-note marker. It touches no other thread; an open one refuses the merge.
 
-**Linked issues.** Use `closes_issues`. When the target is not the default branch that list is empty, so read `Closes #N` from the body. `card move N Done` closes the issue.
+**Linked issues.** Use `closes_issues`. That list is empty when the target is not the default branch, and for a few seconds after opening, so `Closes #N` in the body always counts too. `card move N Done` closes the issue.
 
 **A person merges into a non-default target.** GitLab does not close the issue, so nothing moves the card. Between waves, the orchestrator's reconcile step runs `card move N Done` for each card in Review whose change is merged.
 
@@ -141,11 +142,12 @@ Lost is exit 11. Both sides losing is normal; the card waits for the next wave. 
 
 Only a `done` comment counts, after a request that names the exact SHA and scope ([ADR 0003](../adr/0003-gitlab-approval-is-a-comment.md)). The Approve button never counts. If someone pressed it and there is no `done`, the gate says so.
 
-- **Approver:** a role that can merge into the target branch, read from its protected-branch rule, and at least Developer. Read the role from `members/all/<user_id>` (30 Developer, 40 Maintainer, 50 Owner).
+- **Approver:** a role that can merge into the target branch, read from its protected-branch rule, and at least Developer. Of several matching rules the most open one wins, and who may push may merge, as in GitLab. Rules that name a person, a group or a deploy key are ignored. Read the role from `members/all/<user_id>` (30 Developer, 40 Maintainer, 50 Owner).
 - **Requester:** at least Developer.
 - **Never a bot.** Check `bot` with `GET /users/:id`; a note's author does not carry that field.
 - `super-board-approval.py` must accept nested project paths and usernames with dots. Today it assumes `owner/name` and logins without dots.
-- A Maintainer can edit someone else's note; the author name stays and `updated_at` changes. So any edit voids the approval.
+- A Maintainer can edit someone else's note; the author name stays and `updated_at` changes. So any edit voids the approval. A reply or an emoji changes `updated_at` too, so an edit is told by `lastEditedBy` (GraphQL).
+- The `done` stands alone or answers the request itself. In another thread it answers another question.
 
 ## 6. The bot
 
