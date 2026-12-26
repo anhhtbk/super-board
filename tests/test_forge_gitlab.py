@@ -419,9 +419,6 @@ class Address(GitLabCase):
         self.assertExit(0, self.forge('run', 'guard', '--best-effort'))
         self.assertEqual(self.sent(), [])
 
-    def test_verbs_that_are_still_to_come(self):
-        self.assertExit(66, self.forge('change', 'merge', '6', '--sha', SHA), 'not fully supported yet')
-
 
 COLUMN_LABELS = [f'status::{name}' for name in ('backlog', 'ready', 'building', 'qa', 'review', 'blocked', 'done')]
 

@@ -160,6 +160,7 @@ REFUSED = re.compile(r'HTTP 4\d\d|already exists|No commits between|must first p
 class Adapter:
     name, cli, example_ref, notes = 'GitHub', 'gh', '#12', 'github.md'
     one_numbering = True  # issues and PRs share their numbers
+    review_help = ''
 
     def __init__(self, board, forge):
         self.board, self.forge = board, forge
