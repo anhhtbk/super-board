@@ -47,6 +47,25 @@ class GitHubWorld:
             {'match': ['issue view 99'], 'rc': 1, 'err': 'GraphQL: Could not resolve to an issue or pull request with the number of 99.'},
             {'match': ['pr list'], 'out': [{'number': 12, 'title': 'Add export'}]})
 
+    def writes(self, *first):
+        """Every write works; `first` answers before the rest."""
+        self.case.rules(*first, {'match': ['issue create'], 'out': 'https://github.com/acme/app/issues/77\n'},
+                        {'match': ['item-add'], 'out': 'item77\n'}, {'match': ['project view'], 'out': 'P\n'},
+                        {'match': ['field-list'], 'out': {'fields': [{'id': 'F', 'name': 'Status', 'options': [
+                            {'id': 'o1', 'name': 'Backlog'}, {'id': 'o2', 'name': 'Ready'}]}]}},
+                        *({'match': [words]} for words in ('issue comment', 'issue edit', 'item-edit', 'label create')))
+
+    def writes_are_lost(self):
+        self.writes({'match': [' '], 'rc': 1, 'err': 'unexpected EOF'})
+
+    def assigned(self, *people):
+        self.writes({'match': ['--json assignees'], 'out': {'assignees': [{'login': name} for name in people]}})
+
+    def claims(self):
+        """The claims taken (+) and given back (-) since the last look."""
+        flags = {'--add-assignee': '+', '--remove-assignee': '-'}
+        return [flags[call[-2]] + call[-1] for call in self.case.calls() if call[-2] in flags]
+
     def down(self):
         self.case.rules({'match': [], 'rc': 1, 'err': 'HTTP 503 unavailable'})
 
@@ -89,6 +108,78 @@ class Contract:
     def test_changes_carry_the_way_a_person_writes_them(self):
         self.world.board()
         self.assertEqual(self.data('change', 'list', '--fields', 'ref,title'), [{'ref': self.world.ref, 'title': 'Add export'}])
+
+    def test_writes(self):
+        self.world.writes()
+        issue = self.data('issue', 'create', '--title', 'T', '--body-file', 'b.md', '--label', 'bug')
+        self.assertEqual(issue['number'], 77)
+        card = self.data('card', 'add', '77', '--url', issue['url'])
+        self.assertEqual(list(card), ['id'])
+        self.assertEqual(self.data('card', 'move', '77', 'Bug', 'Ready', 'Backlog', '--id', str(card['id'])), {'status': 'Ready'})
+        for command in (['issue', 'comment', '77', '--body', 'hi'], ['issue', 'comment', '77', '--body-file', 'b.md'],
+                        ['issue', 'label', '77', '--add', 'a', '--remove', 'b'], ['issue', 'release', '77', '--bot', 'robot'],
+                        ['label', 'ensure', 'bug', '--color', 'D93F0B']):
+            result = self.forge(*command)
+            self.assertExit(0, result)
+            self.assertEqual(result.stdout, '')
+
+    def test_a_column_the_board_does_not_have_is_3(self):
+        self.world.writes()
+        self.assertExit(3, self.forge('card', 'move', '5', 'Bug', '--id', 'item5'))
+        self.assertFalse(self.halt.exists())
+
+    def test_an_unclear_write_is_sent_once_and_halts(self):
+        for command in (['issue', 'create', '--title', 'T', '--body-file', 'b.md'], ['issue', 'comment', '5', '--body', 'x'],
+                        ['issue', 'label', '5', '--add', 'a'], ['issue', 'release', '5', '--bot', 'robot'], ['card', 'add', '5']):
+            with self.subTest(command):
+                self.halt.unlink(missing_ok=True)
+                self.world.writes_are_lost()
+                self.assertExit(79, self.forge(*command))
+                self.assertEqual(len(self.calls()), 1)
+                self.assertExit(79, self.forge(*command))
+                self.assertEqual(self.calls(), [], 'a halted run writes nothing')
+
+    def test_a_best_effort_write_works_while_halted_and_never_halts(self):
+        self.world.writes_are_lost()
+        self.assertExit(69, self.forge('issue', 'release', '5', '--bot', 'robot', '--best-effort'))
+        self.assertEqual(len(self.calls()), 1)
+        self.assertFalse(self.halt.exists())
+        self.forge('run', 'halt', 'x')
+        self.world.writes()
+        self.assertExit(0, self.forge('issue', 'release', '5', '--bot', 'robot', '--best-effort'))
+
+    def test_a_claim_is_won_only_alone(self):
+        self.world.assigned('robot')
+        self.assertExit(0, self.forge('issue', 'claim', '5', '--bot', 'robot'))
+        self.assertEqual(self.world.claims(), ['+robot'])
+        self.world.assigned('robot', 'ann')
+        self.assertExit(11, self.forge('issue', 'claim', '5', '--bot', 'robot'), 'ann')
+        self.assertEqual(self.world.claims(), ['+robot', '-robot'])
+        self.assertFalse(self.halt.exists())
+
+    def test_an_unclear_claim_is_lost_and_left_alone(self):
+        self.world.writes_are_lost()
+        self.assertExit(11, self.forge('issue', 'claim', '5', '--bot', 'robot'))
+        self.assertEqual(self.world.claims(), ['+robot'])
+        self.assertFalse(self.halt.exists())
+
+    def test_without_a_bot_nobody_claims(self):
+        self.world.writes()
+        self.assertExit(0, self.forge('issue', 'claim', '5'))
+        self.assertExit(0, self.forge('issue', 'release', '5'))
+        self.assertEqual(self.calls(), [])
+
+    def test_the_bot_comes_from_the_config(self):
+        self.config('board', **self.world.config, notifications={'bot_identity': 'robot'})
+        self.world.assigned('robot')
+        self.assertExit(0, self.forge('issue', 'claim', '5'))
+        self.assertEqual(self.world.claims(), ['+robot'])
+
+    def test_a_write_called_wrongly_sends_nothing(self):
+        for command in (['issue', 'comment', '5'], ['issue', 'comment', '5', '--body', 'x', '--body-file', 'y'], ['issue', 'label', '5'],
+                        ['issue', 'create', '--title', 'T'], ['card', 'move', '5', 'A', 'B'], ['issue', 'claim', 'five']):
+            self.assertExit(64, self.forge(*command))
+        self.assertEqual(self.calls(), [])
 
     def test_a_field_outside_the_set_sends_nothing(self):
         self.world.healthy()

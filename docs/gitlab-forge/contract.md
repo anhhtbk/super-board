@@ -17,8 +17,8 @@ The interface every super-board script, skill and hook uses to reach a forge (Gi
 |---|---|
 | `card list` | Every card with its column, in board order. `--item-list` picks the `gh project item-list` read on GitHub and does nothing on GitLab. With `--best-effort` GitHub reads at most 2,000 cards and leaves `url` and `id` null |
 | `card status N` | The column of one card; 3 when it is not on the board |
-| `card add N` | Put an issue on the board in the first column |
-| `card move N <column>` | Move a card already on the board |
+| `card add N` | Put an issue on the board in the first column. Returns `{"id"}`, null on GitLab |
+| `card move N <column>…` | Move a card already on the board. With `--id <card id>` it takes several columns and uses the first the board has, 3 when it has none; `--ids` passes the `ids` of `board inspect --columns`, plus `project` from `board inspect --id`, so they are not read again |
 | `issue get N` | One issue |
 | `issue list` | Issues by state and label. With `comments` it returns every open issue and its last 8 comments, for the dependency graph |
 | `issue history` | Every issue, open and closed, with its body, for duplicate checks. No cap |
@@ -26,7 +26,7 @@ The interface every super-board script, skill and hook uses to reach a forge (Gi
 | `issue create` | Create an issue |
 | `issue comment N` | Post a comment; `--edit <id>` edits one in place |
 | `issue label N` | Add and remove labels, never column labels |
-| `issue claim N` | Take a card for this bot; 11 when lost |
+| `issue claim N` | Take a card for this bot; 11 when lost. `--no-read-back` skips the check that nobody else is assigned (`super-board-run.sh`). Without a bot, claim and release do nothing |
 | `issue release N` | Remove this bot's own claim, nobody else's |
 | `issue close N` | Close an issue; `--dropped` marks it as intentionally not done |
 | `change get N` | One change |
@@ -57,7 +57,7 @@ The interface every super-board script, skill and hook uses to reach a forge (Gi
 | `auth status` | Is the CLI logged in, and as whom |
 | `auth bot` | GitLab: create the bot, or issue it a new token |
 | `auth renew` | GitLab: renew the bot token |
-| `board inspect` | Read-only check of everything that needs the network. `--columns` returns only `{"columns": [names], "ids": {"field", "options": {name: id}}}`; `ids` is null on GitLab |
+| `board inspect` | Read-only check of everything that needs the network. `--columns` returns only `{"columns": [names], "ids": {"field", "options": {name: id}}}`; `ids` is null on GitLab. `--id` returns `{"id"}` of the board, null on GitLab. `--title <t>` returns `{"project": {"owner", "number"}}` of the board with that title, 3 when there is none, `{"project": null}` on GitLab |
 | `board setup` | Create what the board is missing; safe to run again |
 | `help --lane <lane>` | What a lane agent must know ([§6](#6-prose-prompts-and-permissions)) |
 

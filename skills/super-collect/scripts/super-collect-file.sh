@@ -82,8 +82,6 @@ NUMBER=$(jq -r '.project.number // empty' "$CONFIG")
 PTITLE=$(jq -r '.project.title // empty' "$CONFIG")
 REMOTE=$(jq -r '.repo.remote // empty' "$CONFIG")
 [ -n "$OWNER" ] && [ -n "$NUMBER" ] || die "config lacks project.owner / project.number" 66
-REPO_FLAG=()
-[ -z "$REMOTE" ] || REPO_FLAG=(-R "$(echo "$REMOTE" | sed -E 's#(git@github\.com:|https://github\.com/)##; s#\.git$##')")
 
 BIN="${SUPER_BOARD_BIN:-}"
 if [ -z "$BIN" ]; then
@@ -104,6 +102,7 @@ forge run check || exit $?
 LIVE=(); [ -n "$REMOTE" ] || LIVE=(--live)
 REPO_NAME=$(forge repo get ${LIVE[@]+"${LIVE[@]}"} --fields nameWithOwner | jq -r .nameWithOwner) || exit $?
 case "$REPO_NAME" in */*) ;; *) die "cannot resolve owner/name for collector" 70;; esac
+REPO_FLAG=(); [ -z "$REMOTE" ] || REPO_FLAG=(--repo "$REPO_NAME")
 STATE="$BIN/super-board-collect-state.py"
 LOCK_KEY=$(printf '%s' "$REPO_NAME" | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.read().lower().encode()).hexdigest())')
 if [ "${SB_COLLECT_LOCK_HELD:-}" != "$LOCK_KEY" ]; then
@@ -150,28 +149,25 @@ for c in Backlog Todo "To do" Triage Inbox; do
 done
 [ -n "$HOLD" ] || die "project ${OWNER}/${NUMBER} has no holding column (Backlog, Todo, To do, Triage, Inbox) — refusing: the filers would fall back to Ready" 65
 
-place() { # $1 = issue url
-  local item_id project_id field_id option_id
+place() { # $1 = issue number, $2 = its url. A failure is exit 71 for this card, not a halt.
+  local item_id project
   forge run check || return $?
-  item_id=$(gh project item-add "$NUMBER" --owner "$OWNER" --url "$1" --format json --jq '.id') || return 1
+  item_id=$(forge card add "$1" --url "$2" --best-effort | jq -r .id) || return 1
   forge run check || return $?
-  project_id=$(gh project view "$NUMBER" --owner "$OWNER" --format json --jq '.id') || return 1
-  field_id=$(echo "$COLUMNS_JSON" | jq -r .ids.field)
-  option_id=$(echo "$COLUMNS_JSON" | jq -r --arg c "$HOLD" '.ids.options[$c]')
+  project=$(forge board inspect --id --best-effort | jq -r .id) || return 1
   forge run check || return $?
-  gh project item-edit --id "$item_id" --project-id "$project_id" \
-    --field-id "$field_id" --single-select-option-id "$option_id" >/dev/null
+  forge card move "$1" "$HOLD" --id "$item_id" --ids "$(echo "$COLUMNS_JSON" | jq -c --arg p "$project" '.ids + {project: $p}')" --best-effort >/dev/null
 }
 
 tag() { # $1 = issue number, rest = labels; best-effort
   local n="$1"; shift
   for l in "$@"; do
     forge run check || return $?
-    gh label create "$l" ${REPO_FLAG[@]+"${REPO_FLAG[@]}"} --color 5319E7 --force >/dev/null 2>&1 || true
+    forge label ensure "$l" ${REPO_FLAG[@]+"${REPO_FLAG[@]}"} --color 5319E7 --best-effort >/dev/null 2>&1 || true
   done
   for l in "$@"; do
     forge run check || return $?
-    gh issue edit "$n" ${REPO_FLAG[@]+"${REPO_FLAG[@]}"} --add-label "$l" >/dev/null 2>&1 || echo "warn: could not label #${n} ${l}" >&2
+    forge issue label "$n" ${REPO_FLAG[@]+"${REPO_FLAG[@]}"} --add "$l" --best-effort >/dev/null 2>&1 || echo "warn: could not label #${n} ${l}" >&2
   done
   return 0
 }
@@ -179,7 +175,7 @@ tag() { # $1 = issue number, rest = labels; best-effort
 # --- adopt ------------------------------------------------------------------
 if [ -n "$ADOPT" ]; then
   if [ "$YES" -ne 1 ]; then echo "would-adopt|#${ADOPT}|${TYPE}|${HOLD}"; exit 0; fi
-  URL=$(forge issue get "$ADOPT" ${REPO_FLAG[1]:+--repo "${REPO_FLAG[1]}"} --fields url | jq -r .url) || exit $?
+  URL=$(forge issue get "$ADOPT" ${REPO_FLAG[@]+"${REPO_FLAG[@]}"} --fields url | jq -r .url) || exit $?
   BOARD=$(forge card list --item-list) || exit $?
   # A matching issue number without its repository URL cannot prove whether
   # this is already our card. Preserve potentially live work until reconciled.
@@ -193,7 +189,7 @@ if [ -n "$ADOPT" ]; then
   if [ "$ON_BOARD" != 0 ]; then echo "$ADOPT"; exit 0; fi
   state begin "$ADOPT" || exit $?
   tag "$ADOPT" "$TYPE" "source:collect" ${EXTRA_LABELS[@]+"${EXTRA_LABELS[@]}"} || { RC=$?; echo "$ADOPT"; exit "$RC"; }
-  place "$URL" || { RC=$?; echo "$ADOPT"; [ "$RC" -eq 79 ] && exit 79; echo "warn: #${ADOPT} not placed in '${HOLD}'" >&2; exit 71; }
+  place "$ADOPT" "$URL" || { RC=$?; echo "$ADOPT"; [ "$RC" -eq 79 ] && exit 79; echo "warn: #${ADOPT} not placed in '${HOLD}'" >&2; exit 71; }
   state success "$ADOPT" || exit $?
   echo "$ADOPT"; exit 0
 fi
@@ -214,7 +210,7 @@ if [ -n "$OPEN_HIT" ]; then
   SEEN=$(state seen "$OPEN_HIT") || exit $?
   if [ "$SEEN" = unchanged ]; then echo "$OPEN_HIT"; exit 0; fi
   state begin "$OPEN_HIT" || exit $?
-  gh issue comment "$OPEN_HIT" ${REPO_FLAG[@]+"${REPO_FLAG[@]}"} --body "Seen again by super-collect (${SOURCE}).
+  forge issue comment "$OPEN_HIT" ${REPO_FLAG[@]+"${REPO_FLAG[@]}"} --body "Seen again by super-collect (${SOURCE}).
 
 $(cat "$BODY_FILE")" >/dev/null 2>&1 || { forge run halt "Collector comment outcome unknown for #${OPEN_HIT}; reconcile before retrying"; echo "$OPEN_HIT"; exit 79; }
   state success "$OPEN_HIT" || exit $?

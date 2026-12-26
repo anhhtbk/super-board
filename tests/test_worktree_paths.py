@@ -77,6 +77,14 @@ class WorktreePaths(unittest.TestCase):
         self.assertFalse((self.root / ".claude/worktrees/issue-9").exists())
         self.assertFalse(Path(self.env["WORKER_CWD"]).exists())
 
+    def stub_gh(self):
+        """A gh that succeeds and prints nothing, on PATH: the runner's scripts are processes of their own."""
+        path = Path(self.tmp.name) / "bin/gh"
+        path.parent.mkdir()
+        path.write_text("#!/bin/sh\nexit 0\n")
+        path.chmod(0o755)
+        self.env["PATH"] = str(path.parent) + os.pathsep + self.env["PATH"]
+
     def runner_helper(self, body):
         return self.run_cmd("bash", "-c", 'SB_LIB_ONLY=1 . "$1"\n' + body, "fixture",
                             str(PACK / "scripts/super-board-run.sh"), check=False)
@@ -96,8 +104,8 @@ class WorktreePaths(unittest.TestCase):
         for n, path in ((7, clean), (8, dirty)):
             self.run_cmd("git", "worktree", "add", "-b", "issue-" + str(n), str(path), "main")
         (dirty / "unfinished.txt").write_text("keep this work")
+        self.stub_gh()
         result = self.runner_helper(r'''
-gh() { return 0; }
 issue_locked() { return 1; }
 set_card_status() { printf '%s %s\n' "$1" "$2" >> moved; }
 PROJECT_ITEMS_JSON='{"items":[
@@ -134,8 +142,8 @@ reclaim_stranded_building
         path = self.root / ".claude/worktrees/issue-7-build"
         self.run_cmd("git", "worktree", "add", "--detach", str(path), "main")
         self.run_cmd("git", "commit", "--allow-empty", "-qm", "unreferenced work", cwd=path)
+        self.stub_gh()
         result = self.runner_helper(r'''
-gh() { return 0; }
 issue_locked() { return 1; }
 set_card_status() { printf '%s %s\n' "$1" "$2" >> moved; }
 PROJECT_ITEMS_JSON='{"items":[

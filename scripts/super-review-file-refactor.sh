@@ -61,42 +61,32 @@ for s in "Problem" "Context" "Fix"; do
 done
 [ -z "$MISSING" ] || { echo "body is missing required section(s): ${MISSING} (writing-standard.md § 3)" >&2; exit 66; }
 
-CONFIG_JSON=$(cat "$CONFIG")
-OWNER=$(echo "$CONFIG_JSON" | jq -r '.project.owner')
-NUMBER=$(echo "$CONFIG_JSON" | jq -r '.project.number')
-REPO=$(echo "$CONFIG_JSON" | jq -r '.repo.remote // empty')
+OWNER=$(jq -r '.project.owner' "$CONFIG")
+NUMBER=$(jq -r '.project.number' "$CONFIG")
+REMOTE=$(jq -r '.repo.remote // empty' "$CONFIG")
+forge() { python3 "$(dirname "${BASH_SOURCE[0]}")/super-board-forge.py" "$@" --config "$CONFIG"; }
+forge run check || exit $?
 
-# `gh issue` needs an -R when the CWD is a worktree of a different remote; the
+# The write needs a repo name when the CWD is a worktree of a different remote; the
 # reviewer always runs from one, so resolve it rather than trusting the CWD.
-if [ -n "$REPO" ]; then
-  REPO_FLAG=(-R "$(echo "$REPO" | sed -E 's#(git@github\.com:|https://github\.com/)##; s#\.git$##')")
-else
-  REPO_FLAG=()
-fi
-
-GITHUB_READ="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/super-board-github-read.py"
-python3 "$GITHUB_READ" --check || exit $?
+LIVE=(); [ -n "$REMOTE" ] || LIVE=(--live)
+REPO_NAME=$(forge repo get ${LIVE[@]+"${LIVE[@]}"} --fields nameWithOwner | jq -r .nameWithOwner) || exit $?
+REPO_FLAG=(); [ -z "$REMOTE" ] || REPO_FLAG=(--repo "$REPO_NAME")
 
 # --- dedupe -----------------------------------------------------------------
 # The fingerprint is stamped into the body as an HTML comment so it survives
 # edits to the prose and stays invisible on the rendered issue.
 STAMP="<!-- super-review-fingerprint: ${FINGERPRINT} -->"
-REPO_NAME="${REPO_FLAG[1]:-}"
-if [ -z "$REPO_NAME" ]; then
-  REPO_NAME=$(python3 "$GITHUB_READ" --kind scalar -- repo view --json nameWithOwner --jq .nameWithOwner) || exit $?
-fi
-ISSUES_JSON=$(python3 "$GITHUB_READ" --issue-history "$REPO_NAME") || exit $?
+ISSUES_JSON=$(forge issue history --repo "$REPO_NAME" --fields number,state,body) || exit $?
 EXISTING=$(printf '%s' "$ISSUES_JSON" | jq -r --arg fingerprint "$FINGERPRINT" '[.[] | select(.state == "OPEN" and any(.body | splits("\\s+"); . == $fingerprint)) | .number] | first // empty')
 
 
 if [ -n "$EXISTING" ]; then
   # Same shape problem, seen again on a later PR. Add the sighting, don't stack cards.
-  python3 "$GITHUB_READ" --check || exit $?
-  gh issue comment "$EXISTING" ${REPO_FLAG[@]+"${REPO_FLAG[@]}"} \
+  forge issue comment "$EXISTING" ${REPO_FLAG[@]+"${REPO_FLAG[@]}"} \
     --body "Seen again during review${PR:+ of #${PR}}.
 
-$(cat "$BODY_FILE")" >/dev/null 2>&1 \
-    || { python3 "$GITHUB_READ" --halt "Comment outcome unknown for #${EXISTING}; inspect before retrying"; exit 79; }
+$(cat "$BODY_FILE")" >/dev/null || exit $?
   echo "$EXISTING"
   exit 0
 fi
@@ -170,11 +160,11 @@ trap 'rm -f "$BODY_TMP"' EXIT
 LABELS=("refactor" "source:review" "strength:${STRENGTH}")
 if [ -n "$AREA" ]; then LABELS+=("area:${AREA}"); fi
 
-# Labels may not exist yet on a fresh repo. Create them best-effort; `gh issue
-# create` hard-fails on an unknown label, which would lose the finding entirely.
+# Labels may not exist yet on a fresh repo. Create them best-effort; creating an
+# issue fails on an unknown label, which would lose the finding entirely.
 for l in "${LABELS[@]}"; do
-  python3 "$GITHUB_READ" --check || exit $?
-  gh label create "$l" ${REPO_FLAG[@]+"${REPO_FLAG[@]}"} --color BFD4F2 --force >/dev/null 2>&1 || true
+  forge run check || exit $?
+  forge label ensure "$l" ${REPO_FLAG[@]+"${REPO_FLAG[@]}"} --color BFD4F2 --best-effort >/dev/null 2>&1 || true
 done
 
 LABEL_ARGS=()
@@ -187,13 +177,12 @@ for l in "${LABELS[@]}"; do LABEL_ARGS+=(--label "$l"); done
 TITLE=$(printf '%s' "$TITLE" | LC_ALL=C sed -E 's/^[^ -~]{1,16} \[[a-z-]+\] [^:]{1,40}: //')
 SCOPE="${AREA:-${FINGERPRINT%%|*}}"
 SCOPE=$(echo "${SCOPE:-code}" | tr '[:upper:]' '[:lower:]' | sed -E 's#[^a-z0-9._/-]+#-#g; s#^-+|-+$##g')
-python3 "$GITHUB_READ" --check || exit $?
-ISSUE_URL=$(gh issue create ${REPO_FLAG[@]+"${REPO_FLAG[@]}"} \
+ISSUE=$(forge issue create ${REPO_FLAG[@]+"${REPO_FLAG[@]}"} \
   --title "♻️ [refactor] ${SCOPE:-code}: ${TITLE}" \
   --body-file "$BODY_TMP" \
-  "${LABEL_ARGS[@]}") || { python3 "$GITHUB_READ" --halt "Issue creation response failed; reconcile fingerprint ${FINGERPRINT} before retrying"; exit 79; }
+  "${LABEL_ARGS[@]}") || { RC=$?; echo "fingerprint ${FINGERPRINT}: look for it before filing again" >&2; exit "$RC"; }
 
-ISSUE_N=$(basename "$ISSUE_URL")
+ISSUE_N=$(echo "$ISSUE" | jq -r .number)
 
 # --- place on the board -----------------------------------------------------
 # The holding column is deliberately NOT in the config's managed `columns` list,
@@ -208,13 +197,9 @@ ISSUE_N=$(basename "$ISSUE_URL")
 # So: try the requested name, then the known aliases, and only give up after all
 # of them miss.
 place_card() {
-  local item_id project_id field_json field_id option_id candidate
+  local item_id column rc=0
   local -a candidates
-  python3 "$GITHUB_READ" --check || return $?
-  item_id=$(gh project item-add "$NUMBER" --owner "$OWNER" --url "$ISSUE_URL" --format json --jq '.id') || { python3 "$GITHUB_READ" --halt "Project item add outcome unknown for issue #${ISSUE_N}; reconcile before retrying"; return 79; }
-  project_id=$(python3 "$GITHUB_READ" --kind scalar -- project view "$NUMBER" --owner "$OWNER" --format json --jq '.id') || return $?
-  field_json=$(python3 "$GITHUB_READ" --kind fields -- project field-list "$NUMBER" --owner "$OWNER" --format json) || return $?
-  field_id=$(echo "$field_json" | jq -r '.fields[] | select(.name=="Status") | .id')
+  item_id=$(forge card add "$ISSUE_N" --url "$(echo "$ISSUE" | jq -r .url)" | jq -r .id) || return $?
   # The requested name first, then the conventional aliases for "not started".
   # Ordered by intent: a holding column beats Ready, because a card filed by a
   # reviewer has no acceptance criteria and Ready feeds the build lane directly.
@@ -229,30 +214,22 @@ place_card() {
   else
     candidates=("$COLUMN" "Backlog" "Todo" "To do" "Triage" "Inbox")
   fi
-  for candidate in "${candidates[@]}"; do
-    option_id=$(echo "$field_json" | jq -r --arg c "$candidate" \
-      '.fields[] | select(.name=="Status") | .options[]? | select(.name==$c) | .id')
-    if [ -n "$option_id" ] && [ "$option_id" != "null" ]; then
-      [ "$candidate" = "$COLUMN" ] || \
-        echo "note: no '${COLUMN}' column on this board — filed #${ISSUE_N} into '${candidate}'" >&2
-      break
-    fi
-  done
-
-  if [ -n "$option_id" ] && [ "$option_id" != "null" ]; then
-    python3 "$GITHUB_READ" --check || return $?
-    gh project item-edit --id "$item_id" --project-id "$project_id" \
-      --field-id "$field_id" --single-select-option-id "$option_id" >/dev/null || { python3 "$GITHUB_READ" --halt "Project column move outcome unknown for issue #${ISSUE_N}; reconcile before retrying"; return 79; }
-  else
+  column=$(forge card move "$ISSUE_N" "${candidates[@]}" --id "$item_id" | jq -r .status) || rc=$?
+  if [ "$rc" -eq 3 ]; then
     echo "warn: this board has no '${COLUMN}' column and none of the usual aliases" >&2
     echo "warn: (Backlog, Todo, To do, Triage, Inbox) — #${ISSUE_N} is on the board with NO status," >&2
     echo "warn: which means it will not appear in any column. Add a holding column or pass --column." >&2
+    return 0
   fi
+  if [ "$rc" -eq 0 ] && [ "$column" != "$COLUMN" ]; then
+    echo "note: no '${COLUMN}' column on this board — filed #${ISSUE_N} into '${column}'" >&2
+  fi
+  return "$rc"
 }
 
 if ! place_card; then
   echo "$ISSUE_N"
-  python3 "$GITHUB_READ" --check || exit 79
+  forge run check || exit 79
   echo "warn: filed #${ISSUE_N} but could not place it on project ${OWNER}/${NUMBER}; inspect before retrying" >&2
   exit 71
 fi

@@ -64,6 +64,9 @@ log() {
   [ -f "$RUN_MANIFEST" ] && printf '[%s] STOP %s\n' "$(date +%H:%M:%S)" "$*" >> "$RUN_MANIFEST" || true
 }
 
+# Releases cards while the run is halted, so every write is one try and never halts.
+forge() { python3 "$(dirname "${BASH_SOURCE[0]}")/super-board-forge.py" "$@" --config "$CONFIG_PATH" --best-effort; }
+
 # Source a lock file. Supports both v1.3.0+ (PID=/LANE=/STARTED= assignments)
 # and pre-v1.3.0 (single-line PID) formats.
 read_lock() {
@@ -106,7 +109,7 @@ Did: \`super-board stop\` ended worker PID ${pid:-unknown} at ${TS}
 ❌ Not done: interrupted work may be uncommitted; inspect the preserved worktree
 Next: preserve edits before \`super-board run ${CONFIG_SLUG}\`; dirty or legacy worktrees need inspection"
 
-  gh issue comment "$issue" --body "$body" >/dev/null 2>&1 \
+  forge issue comment "$issue" --body "$body" >/dev/null 2>&1 \
     && log "  💬 issue comment posted on #${issue}" \
     || log "  ⚠ failed to comment on issue #${issue} (continuing)"
 
@@ -120,9 +123,9 @@ Next: preserve edits before \`super-board run ${CONFIG_SLUG}\`; dirty or legacy 
 release_claim() {
   local issue="$1"
   [ -z "$BOT_LOGIN" ] && return 0
-  gh issue edit "$issue" --remove-assignee "$BOT_LOGIN" >/dev/null 2>&1 || true
+  forge issue release "$issue" --bot "$BOT_LOGIN" >/dev/null 2>&1 || true
   for label in loop:in-build loop:in-qa loop:in-review; do
-    gh issue edit "$issue" --remove-label "$label" >/dev/null 2>&1 || true
+    forge issue label "$issue" --remove "$label" >/dev/null 2>&1 || true
   done
   log "  🔓 released assignee + lane labels on #${issue}"
 }

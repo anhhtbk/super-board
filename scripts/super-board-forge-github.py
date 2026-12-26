@@ -145,6 +145,34 @@ class Adapter:
         except (ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
             self.fail(self.forge.REFUSED, f'gh returned incomplete data: {error}')
 
+    def send(self, args):
+        """One write, sent once: (its output, None) or (None, what went wrong)."""
+        try:
+            result = subprocess.run(['gh', *args], stdin=subprocess.DEVNULL, capture_output=True)
+        except OSError as error:
+            self.fail(self.forge.REFUSED, f'gh could not run: {error}')
+        text = result.stdout.decode('utf-8', 'replace').strip()
+        if result.returncode == 0:
+            return text, None
+        message = result.stderr.decode('utf-8', 'replace').strip() or text or f'gh exited {result.returncode}'
+        self.not_found(message)
+        return None, message
+
+    def check(self):
+        if not self.board.best_effort:
+            self.run_check(None)
+
+    def write(self, args, unknown):
+        """A write whose failure leaves GitHub in an unknown state: never sent twice, it halts the run."""
+        self.check()
+        text, problem = self.send(args)
+        if problem is None:
+            return text
+        if self.board.best_effort:
+            self.fail(self.forge.REFUSED, problem)
+        print(problem, file=sys.stderr)
+        self.halt(unknown)
+
     # ── repo ────────────────────────────────────────────────────────────
     def repo_get(self, args):
         if not args.live and 'defaultBranchRef' not in args.fields:
@@ -167,16 +195,70 @@ class Adapter:
         block = self.board.config.get('project') or {}
         owner = block.get('owner') or os.environ.get('BUILD_LOOP_OWNER')
         number = block.get('number') or os.environ.get('BUILD_LOOP_PROJECT')
-        if not owner or not number:
+        if owner is None or number is None:
             self.fail(self.forge.CONFIG, 'cannot tell which GitHub project this is: pass a --config with project.owner and project.number')
         return str(owner), str(number)
 
     def board_inspect(self, args):
+        if args.title:
+            return {'project': self.board_titled(args.title, args.owner or self.project()[0])}
+        if args.id:
+            return {'id': self.project_id(full=not self.board.best_effort)}
+        ids = self.column_ids()
+        return {'columns': list(ids['options']), 'ids': ids}
+
+    def board_titled(self, title, owner):
+        for project in self.read(['project', 'list', '--owner', owner, '--format', 'json'], 'projects')[1]['projects']:
+            if (project.get('title') or '').lower() == title.lower():
+                return {'owner': owner, 'number': project['number']}
+        self.fail(self.forge.NOT_FOUND, f'no project titled {title!r} under {owner}')
+
+    def column_ids(self):
         owner, number = self.project()
         fields = self.read(['project', 'field-list', number, '--owner', owner, '--format', 'json'], 'fields')[1]['fields']
         status = next(field for field in fields if field.get('name') == 'Status')
-        return {'columns': [option['name'] for option in status['options']],
-                'ids': {'field': status['id'], 'options': {option['name']: option['id'] for option in status['options']}}}
+        return {'field': status['id'], 'options': {option['name']: option['id'] for option in status['options']}}
+
+    def project_id(self, full=False):
+        owner, number = self.project()
+        command = ['project', 'view', number, '--owner', owner, '--format', 'json']
+        if full:
+            return self.read(command, 'project')[1]['id']
+        return self.read([*command, '--jq', '.id'], 'scalar')[0].strip()
+
+    def card_add(self, args):
+        owner, number = self.project()
+        url = args.url or f'https://github.com/{self.board.repo()}/issues/{args.number}'
+        return {'id': self.write(['project', 'item-add', number, '--owner', owner, '--url', url, '--format', 'json', '--jq', '.id'],
+                                 f'Project item add outcome unknown for issue #{args.number}; reconcile before retrying')}
+
+    def card_move(self, args):
+        if not args.id:
+            return self.card_move_by_number(args)
+        ids = args.ids or {'project': self.project_id(), **self.column_ids()}
+        column = next((name for name in args.columns if ids['options'].get(name)), None)
+        if column is None:
+            self.fail(self.forge.NOT_FOUND, f'this board has no column named {" or ".join(args.columns)}')
+        self.write(['project', 'item-edit', '--id', args.id, '--project-id', ids['project'], '--field-id', ids['field'],
+                    '--single-select-option-id', ids['options'][column]],
+                   f'Project column move outcome unknown for issue #{args.number}; reconcile before retrying')
+        return {'status': column}
+
+    def card_move_by_number(self, args):
+        if len(args.columns) != 1:
+            self.fail(self.forge.USAGE, 'card move takes one column, or several with --id')
+        self.check()
+        self.card_script('--repo', self.board.repo(), 'move', str(args.number), args.columns[0])
+        return {'status': args.columns[0]}
+
+    def card_script(self, *arguments):
+        """super-board-card.sh keeps the cached ids and the cheap board read."""
+        owner, number = self.project()
+        script = Path(self.reader.__file__).with_name('super-board-card.sh')
+        result = subprocess.run(['bash', str(script), '--owner', owner, '--number', number, *arguments], stdout=subprocess.PIPE)
+        if result.returncode:
+            self.fail(result.returncode, '')
+        return result.stdout
 
     def card_list(self, args):
         owner, number = self.project()
@@ -185,11 +267,7 @@ class Adapter:
         if args.item_list:
             items = self.read(['project', 'item-list', number, '--owner', owner, '--format', 'json', '--limit', '500'], 'items')[1]['items']
         else:
-            script = Path(self.reader.__file__).with_name('super-board-card.sh')
-            result = subprocess.run(['bash', str(script), '--owner', owner, '--number', number, 'items'], stdout=subprocess.PIPE)
-            if result.returncode:
-                self.fail(result.returncode, '')
-            items = json.loads(result.stdout)['items']
+            items = json.loads(self.card_script('items'))['items']
         cards = []
         for item in items:
             content = item.get('content') or {}
@@ -253,6 +331,57 @@ class Adapter:
         # stateReason stays null: today's query does not read it.
         return self.reader.issue_nodes(self.read(self.reader.history_args(self.board.repo()), 'issue-history')[1])
 
+    def issue_create(self, args):
+        unknown = f'Issue creation outcome unknown for "{args.title}"; look for it before retrying'
+        labels = [part for label in args.label for part in ('--label', label)]
+        url = self.write(['issue', 'create', *self.repo_flag('-R'), '--title', args.title, '--body-file', args.body_file, *labels], unknown)
+        number = re.search(r'/issues/([0-9]+)$', url)
+        if not number:
+            self.halt(unknown)
+        return {'number': int(number[1]), 'url': url.splitlines()[-1]}
+
+    def issue_comment(self, args):
+        body = ['--body', args.body] if args.body is not None else ['--body-file', args.body_file]
+        self.write(['issue', 'comment', str(args.number), *self.repo_flag('-R'), *body],
+                   f'Comment outcome unknown for #{args.number}; inspect before retrying')
+
+    def issue_edit(self, number, *flags):
+        self.write(['issue', 'edit', str(number), *self.repo_flag('-R'), *flags],
+                   f'Edit outcome unknown for issue #{number} ({" ".join(flags)}); reconcile before retrying')
+
+    def issue_label(self, args):
+        flags = [part for flag, labels in (('--add-label', args.add), ('--remove-label', args.remove)) for label in labels for part in (flag, label)]
+        if not flags:
+            self.fail(self.forge.USAGE, 'issue label needs --add or --remove')
+        self.issue_edit(args.number, *flags)
+
+    def issue_claim(self, args):
+        bot = self.board.bot(args.bot)
+        if not bot:
+            return
+        self.check()
+        # An unclear claim is a lost one: no halt, and the assignee stays, as it may be another run's.
+        _, problem = self.send(['issue', 'edit', str(args.number), *self.repo_flag('-R'), '--add-assignee', bot])
+        if problem:
+            self.fail(self.forge.CLAIM_LOST, f'claim on #{args.number} failed: {problem}')
+        if args.no_read_back:
+            return
+        # Adding an assignee succeeds when someone else is already assigned.
+        view = self.read(['issue', 'view', str(args.number), *self.repo_flag('-R'), '--json', 'assignees'], 'object')[1]
+        others = [person['login'] for person in view['assignees'] if person['login'].lower() != bot.lower()]
+        if others or not view['assignees']:
+            self.issue_release(args)
+            self.fail(self.forge.CLAIM_LOST, f'claim on #{args.number} lost to {", ".join(others) or "nobody: the claim did not stick"}')
+
+    def issue_release(self, args):
+        bot = self.board.bot(args.bot)
+        if bot:
+            self.issue_edit(args.number, '--remove-assignee', bot)
+
+    def label_ensure(self, args):
+        self.write(['label', 'create', args.name, *self.repo_flag('-R'), '--color', args.color, '--force'],
+                   f'Label outcome unknown for {args.name}; inspect before retrying')
+
     # ── changes ─────────────────────────────────────────────────────────
     def change_list(self, args):
         fields = [field for field in args.fields if field != 'ref']
@@ -272,8 +401,11 @@ class Adapter:
             self.halted(error)
 
     def run_halt(self, args):
+        self.halt(args.reason)
+
+    def halt(self, reason):
         try:
-            self.reader.halt(args.reason, 1)
+            self.reader.halt(reason, 1)
         except self.reader.ReadHalted as error:
             self.halted(error)
 

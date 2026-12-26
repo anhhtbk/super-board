@@ -32,19 +32,18 @@
 
 set -euo pipefail
 SB_BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SB_GITHUB_READ="$SB_BIN/super-board-github-read.py"
 forge() {
   # In lib-only mode there is no config file; the forge module finds its own.
   if [ -f "${CONFIG_PATH:-}" ]; then set -- "$@" --config "$CONFIG_PATH"; fi
-  python3 "$SB_BIN/super-board-forge.py" "$@"
+  BUILD_LOOP_OWNER="${PROJECT_OWNER:-}" BUILD_LOOP_PROJECT="${PROJECT_NUMBER:-}" python3 "$SB_BIN/super-board-forge.py" "$@"
 }
 gh_checkpoint() { forge run check || exit $?; }
-gh_write_once() {
-  gh_checkpoint
-  gh "$@" || {
-    forge run halt "GitHub $1 $2 response failed; reconcile the write before restarting" >&2 || true
-    exit 79
-  }
+forge_write() {
+  # An unclear write has halted the run (79): stop here. 3 = the issue is gone, which
+  # is that card's problem only.
+  local rc=0
+  forge "$@" || rc=$?
+  case "$rc" in 0|3) return "$rc" ;; *) exit "$rc" ;; esac
 }
 
 # ───────────────────────────── args + paths ─────────────────────────────
@@ -127,7 +126,7 @@ PROJECT_ITEMS_JSON=""
 fetch_project_items() {
   # One board read per tick; all column lookups read from this cache.
   local fresh
-  fresh=$(BUILD_LOOP_OWNER="$PROJECT_OWNER" BUILD_LOOP_PROJECT="$PROJECT_NUMBER" forge card list | jq '
+  fresh=$(forge card list | jq '
     {items: [ .[] | {id, status, title, labels: [(.labels // [])[].name], content: {type, number, title, url}} ]}') || return $?
   PROJECT_ITEMS_JSON="$fresh"
 }
@@ -145,9 +144,9 @@ STATUS_OPTIONS_JSON=""
 resolve_status_field() {
   [ -n "$STATUS_FIELD_ID" ] && return 0
   local payload
-  payload=$(python3 "$SB_GITHUB_READ" --kind fields -- project field-list "$PROJECT_NUMBER" --owner "$PROJECT_OWNER" --format json) || return $?
-  STATUS_FIELD_ID=$(echo "$payload" | jq -r '.fields[] | select(.name == "Status") | .id')
-  STATUS_OPTIONS_JSON=$(echo "$payload" | jq -c '.fields[] | select(.name == "Status") | .options')
+  payload=$(forge board inspect --columns) || return $?
+  STATUS_FIELD_ID=$(echo "$payload" | jq -r .ids.field)
+  STATUS_OPTIONS_JSON=$(echo "$payload" | jq -c '.ids.options | to_entries | map({name: .key, id: .value})')
   [ -n "$STATUS_FIELD_ID" ] && [ "$STATUS_FIELD_ID" != "null" ]
 }
 
@@ -162,26 +161,14 @@ status_option_id() {
 }
 
 set_card_status() {
-  # $1 = project item id, $2 = target status name. Returns non-zero if unresolvable.
-  local item_id="$1" name="$2" opt_id
+  # $1 = project item id, $2 = target status name, $3 = issue number. Returns non-zero if unresolvable.
+  local item_id="$1" name="$2" project ids
   resolve_status_field || { gh_checkpoint; log "⚠ could not resolve Status field — skipping reconcile"; return 1; }
-  opt_id=$(status_option_id "$name") || {
+  status_option_id "$name" >/dev/null || {
     log "⚠ Status option '${name}' not present on the board — skipping reconcile"; return 1; }
-  local project_id
-  project_id=$(project_node_id) || return $?
-  gh_checkpoint
-  gh_write_once project item-edit --id "$item_id" --project-id "$project_id" \
-    --field-id "$STATUS_FIELD_ID" --single-select-option-id "$opt_id" >/dev/null 2>&1
-}
-
-PROJECT_NODE_ID=""
-project_node_id() {
-  if [ -z "$PROJECT_NODE_ID" ]; then
-    local payload
-    payload=$(python3 "$SB_GITHUB_READ" --kind project -- project view "$PROJECT_NUMBER" --owner "$PROJECT_OWNER" --format json) || return $?
-    PROJECT_NODE_ID=$(echo "$payload" | jq -r .id)
-  fi
-  echo "$PROJECT_NODE_ID"
+  project=$(forge board inspect --id | jq -r .id) || return $?
+  ids=$(echo "$STATUS_OPTIONS_JSON" | jq -c --arg project "$project" --arg field "$STATUS_FIELD_ID" '{project: $project, field: $field, options: (map({(.name): .id}) | add)}')
+  forge_write card move "$3" "$name" --id "$item_id" --ids "$ids" >/dev/null 2>&1
 }
 
 issue_is_open() {
@@ -223,9 +210,9 @@ top_card_in_column() {
     [ "$issue_rc" -le 1 ] || exit "$issue_rc"
     if [ "$issue_rc" -ne 0 ]; then
       log "reconciled closed #${issue} -> Done (was '${col}') — dispatching 0 workers for it"
-      set_card_status "$item_id" "Done" || { gh_checkpoint; log "  ↳ reconcile of #${issue} could not be written to the board"; return 1; }
+      set_card_status "$item_id" "Done" "$issue" || { gh_checkpoint; log "  ↳ reconcile of #${issue} could not be written to the board"; return 1; }
       gh_checkpoint
-      [ -n "$BOT_LOGIN" ] && gh_write_once issue edit "$issue" --remove-assignee "$BOT_LOGIN" >/dev/null 2>&1 || true
+      [ -n "$BOT_LOGIN" ] && forge_write issue release "$issue" --bot "$BOT_LOGIN" >/dev/null 2>&1 || true
       rm -f "$INFLIGHT_DIR/$issue"
       continue
     fi
@@ -290,11 +277,13 @@ try_claim_assignee() {
   local issue="$1"
   [ -z "$BOT_LOGIN" ] && return 0
   gh_checkpoint
-  gh_write_once issue edit "$issue" --add-assignee "$BOT_LOGIN" >/dev/null 2>&1 || {
-    log "claim failed on #${issue} (race or gh api error) — skipping this tick"
-    return 1
-  }
-  return 0
+  local rc=0
+  forge issue claim "$issue" --bot "$BOT_LOGIN" --no-read-back >/dev/null 2>&1 || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    3|11) log "claim failed on #${issue} (race or forge error) — skipping this tick"; return 1 ;;
+    *) exit "$rc" ;;
+  esac
 }
 
 dispatch_lane() {
@@ -393,7 +382,7 @@ check_lane_zombie() {
     sleep 1
     kill -9 "$pid" 2>/dev/null || true
     gh_checkpoint
-    [ -n "$BOT_LOGIN" ] && gh_write_once issue edit "$issue" --remove-assignee "$BOT_LOGIN" >/dev/null 2>&1 || true
+    [ -n "$BOT_LOGIN" ] && forge_write issue release "$issue" --bot "$BOT_LOGIN" >/dev/null 2>&1 || true
     gh_checkpoint
     rm -f "$INFLIGHT_DIR/$issue"
     case "$lane" in
@@ -472,7 +461,7 @@ reap_finished_locks() {
       gh_checkpoint
       if [ -n "$BOT_LOGIN" ]; then
         gh_checkpoint
-        gh_write_once issue edit "$issue" --remove-assignee "$BOT_LOGIN" >/dev/null 2>&1 || true
+        forge_write issue release "$issue" --bot "$BOT_LOGIN" >/dev/null 2>&1 || true
         log "reaped stale lock + swept assignee on #${issue} (pid=${PID:-empty})"
       else
         log "reaped stale lock for #${issue} (pid=${PID:-empty})"
@@ -537,15 +526,15 @@ reclaim_stranded_building() {
         continue
       fi
     fi
-    if ! set_card_status "$item_id" "Ready"; then
+    if ! set_card_status "$item_id" "Ready" "$issue"; then
       gh_checkpoint
       log "⚠ stranded #${issue} in Building — could not move it to Ready; drag it by hand"
       continue
     fi
-    [ -n "$BOT_LOGIN" ] && gh_write_once issue edit "$issue" --remove-assignee "$BOT_LOGIN" >/dev/null 2>&1 || true
+    [ -n "$BOT_LOGIN" ] && forge_write issue release "$issue" --bot "$BOT_LOGIN" >/dev/null 2>&1 || true
     # Comment format: writing-standard.md § 4.
     gh_checkpoint
-    gh_write_once issue comment "$issue" --body "[orchestrator] [report] ↩️ back to Ready · stranded in Building
+    forge_write issue comment "$issue" --body "[orchestrator] [report] ↩️ back to Ready · stranded in Building
 Did: found no live worker; the last run stopped mid-build
 ✅ Done: card moved to Ready · branch ${branch:-none found}${branch:+ kept}
 Next: builder (next tick${branch:+, continues on the branch})" >/dev/null 2>&1 || true

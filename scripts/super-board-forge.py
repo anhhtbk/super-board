@@ -10,11 +10,25 @@ verb: a missing operation becomes a new verb, added when a caller needs it.
 
 Verbs
   board inspect --columns     the board's columns, and the ids a move needs
+  board inspect --id          the board's own id
+  board inspect --title <t>   the board with this title, for a --config of its own; null on a
+                              forge without board titles. --owner <o>: whose boards to search
   card list                   every card with its column; --item-list: see below
+  card add <n>                put an issue on the board; prints the card's id. --url: the issue's
+  card move <n> <column>...   move a card. With --id <card id>: into the first of these columns
+                              the board has; --ids: the ids of board inspect --columns, plus
+                              "project" from board inspect --id
   issue get <n>               one issue
   issue list                  by --state open|closed|all, --limit n (default 100).
                               With comments: every open issue and its last 8 comments
   issue history               every issue ever filed: number, state, body
+  issue create                --title, --body-file, --label (repeat it); prints number and url
+  issue comment <n>           --body or --body-file
+  issue label <n>             --add <label> and --remove <label> (repeat them)
+  issue claim <n>             take the card for the bot and check nobody else did; 11 when lost.
+                              --no-read-back: skip the check. --bot: default is the config's bot
+  issue release <n>           remove the bot's claim. No bot: claim and release do nothing
+  label ensure <name>         create a label; --color
   change list                 by --state open|merged|closed|all, --limit n (default 100)
   repo get                    the repo this board uses; --live asks the forge itself
   run check                   exit 79 when the run is halted
@@ -173,6 +187,10 @@ class Board:
         if config and os.path.isabs(path) and os.path.isdir(path):
             os.environ.setdefault('SB_REPO_PATH', path)
 
+    def bot(self, given=None):
+        """Who claims cards; '' when this board has no bot."""
+        return given or (self.config.get('notifications') or {}).get('bot_identity') or self.config.get('bot_identity') or ''
+
     def repo(self):
         """The one remote parser: --repo, the config, then origin. 66 when none names a repo."""
         if self.repo_override:
@@ -217,15 +235,25 @@ def pick(kind, fields, data):
 
 
 NUMBER = (('number',), {'type': positive})
+BOT = (('--bot',), {})
 LIMIT = (('--limit',), {'type': positive, 'default': 100})
 
 # verb: (object whose fields it returns or None, takes --best-effort, arguments)
 VERBS = {
-    'board inspect': (None, True, [(('--columns',), {'action': 'store_true', 'required': True})]),
+    'board inspect': (None, True, [(('--columns',), {'action': 'store_true'}), (('--id',), {'action': 'store_true'}), (('--title',), {}), (('--owner',), {})]),
     'card list': ('card', True, [(('--item-list',), {'action': 'store_true'})]),
+    'card add': (None, True, [NUMBER, (('--url',), {})]),
+    'card move': (None, True, [NUMBER, (('columns',), {'nargs': '+'}), (('--id',), {}), (('--ids',), {'type': json.loads, 'default': {}})]),
     'issue get': ('issue', True, [NUMBER]),
     'issue list': ('issue', True, [(('--state',), {'choices': ('open', 'closed', 'all'), 'default': 'open'}), LIMIT]),
     'issue history': ('issue', True, []),
+    'issue create': (None, True, [(('--title',), {'required': True}), (('--body-file',), {'required': True}),
+                                  (('--label',), {'action': 'append', 'default': []})]),
+    'issue comment': (None, True, [NUMBER, (('--body',), {}), (('--body-file',), {})]),
+    'issue label': (None, True, [NUMBER, (('--add',), {'action': 'append', 'default': []}), (('--remove',), {'action': 'append', 'default': []})]),
+    'issue claim': (None, True, [NUMBER, BOT, (('--no-read-back',), {'action': 'store_true'})]),
+    'issue release': (None, True, [NUMBER, BOT]),
+    'label ensure': (None, True, [(('name',), {}), (('--color',), {'required': True})]),
     'change list': ('change', True, [(('--state',), {'choices': ('open', 'merged', 'closed', 'all'), 'default': 'open'}), LIMIT]),
     'repo get': ('repo', True, [(('--live',), {'action': 'store_true'})]),
     'run check': (None, False, []),
@@ -234,6 +262,10 @@ VERBS = {
     'run guard': (None, True, [(('min',), {'nargs': '?', 'type': positive, 'default': 200})]),
     'run quota': (None, True, []),
 }
+
+
+# verb: options of which exactly one must be given
+ONE_OF = {'board inspect': ('columns', 'id', 'title'), 'issue comment': ('body', 'body_file')}
 
 
 def parse(argv):
@@ -251,6 +283,9 @@ def parse(argv):
     args = parser.parse_args(argv[2:])
     if args.best_effort and not best_effort:
         raise ForgeError(USAGE, f'{name} does not take --best-effort')
+    one_of = ONE_OF.get(name)
+    if one_of and sum(getattr(args, option) not in (None, False) for option in one_of) != 1:
+        raise ForgeError(USAGE, f'{name} takes exactly one of ' + ', '.join('--' + option.replace('_', '-') for option in one_of))
     allowed = PARTIAL.get(name) or FIELDS.get(kind, ())
     if args.fields is not None:
         args.fields = args.fields.split(',')
@@ -267,7 +302,9 @@ def call(*argv):
     """Run one verb and return its data. Raises ForgeError. For Python callers."""
     name, kind, args = parse(list(argv))
     board = Board(args.config, args.repo, args.best_effort)
-    if board.config.get('ambiguous') and not args.repo and not name.startswith('run '):
+    # These ask the forge about the checkout itself, or name what they want.
+    named = args.repo or name.startswith('run ') or getattr(args, 'live', False) or getattr(args, 'title', None)
+    if board.config.get('ambiguous') and not named:
         raise ForgeError(CONFIG, board.config['ambiguous'])
     data = getattr(adapter(board), name.replace(' ', '_'))(args)
     return pick(kind, args.fields, data) if kind else data

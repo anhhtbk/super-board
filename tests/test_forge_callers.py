@@ -46,11 +46,7 @@ NAMED = [
     ('skills/super-board/references/agents-md-block.md', 'NEVER `gh pr merge` direct'),
 ]
 NOT_MOVED = {
-    'scripts/super-board-run.sh': 'B3',
-    'skills/super-collect/scripts/super-collect-file.sh': 'B3',
-    'scripts/super-board-stop.sh': 'B3 issues, B4 changes',
-    'scripts/super-qa-file-bug.sh': 'B3',
-    'scripts/super-review-file-refactor.sh': 'B3',
+    'scripts/super-board-stop.sh': 'B4',
     'hooks/cleanup-wt.py': 'B4',
     'scripts/super-board-approval.py': 'B4',
     'scripts/super-board-merge-gate.sh': 'B4',

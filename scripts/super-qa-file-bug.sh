@@ -144,39 +144,38 @@ if [ -z "$FINGERPRINT" ]; then
     | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-|-$//g')"
 fi
 
-GITHUB_READ="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/super-board-github-read.py"
-python3 "$GITHUB_READ" --check || exit $?
+forge() { python3 "$(dirname "${BASH_SOURCE[0]}")/super-board-forge.py" "$@"; }
+forge run check || exit $?
 
 # --- project resolution -----------------------------------------------------
 OWNER="${SUPER_QA_PROJECT_OWNER:-}"
 if [ -z "$OWNER" ]; then
-  OWNER=$(python3 "$GITHUB_READ" --kind scalar -- repo view --json owner -q .owner.login) || exit $?
+  OWNER=$(forge repo get --live --fields owner | jq -r .owner.login) || exit $?
 fi
 PROJECT_TITLE="${SUPER_QA_PROJECT_TITLE:-Super Ultimate QA}"
 TARGET_COLUMN="${SUPER_QA_TARGET_OPTION_NAME:-Bug}"
 
-PROJECT_LIST=$(python3 "$GITHUB_READ" --kind projects -- project list --owner "$OWNER" --format json) || exit $?
-NUMBER=$(echo "$PROJECT_LIST" | jq -r --arg t "$PROJECT_TITLE" \
-  '[.projects[] | select((.title // "" | ascii_downcase) == ($t | ascii_downcase))] | first | .number // empty')
 # Do NOT silently fall back to the repo's primary project — its columns mean
 # different things, and QA cards would enter a lane that never expects them.
-[ -n "$NUMBER" ] || die "no project titled '${PROJECT_TITLE}' under ${OWNER} — create one, or set SUPER_QA_PROJECT_TITLE" 70
+QA_BOARD=$(forge board inspect --title "$PROJECT_TITLE" --owner "$OWNER") || {
+  RC=$?
+  [ "$RC" -eq 3 ] || exit "$RC"
+  die "no project titled '${PROJECT_TITLE}' under ${OWNER} — create one, or set SUPER_QA_PROJECT_TITLE" 70
+}
 
 # --- dedupe -----------------------------------------------------------------
 REPO_NAME="${SUPER_QA_REPO:-}"
 if [ -z "$REPO_NAME" ]; then
-  REPO_NAME=$(python3 "$GITHUB_READ" --kind scalar -- repo view --json nameWithOwner --jq .nameWithOwner) || exit $?
+  REPO_NAME=$(forge repo get --live --fields nameWithOwner | jq -r .nameWithOwner) || exit $?
 fi
-REPO_FLAG=(-R "$REPO_NAME")
-ISSUES_JSON=$(python3 "$GITHUB_READ" --issue-history "$REPO_NAME") || exit $?
+ISSUES_JSON=$(forge issue history --repo "$REPO_NAME" --fields number,state,body) || exit $?
 EXISTING=$(printf '%s' "$ISSUES_JSON" | jq -r --arg fingerprint "$FINGERPRINT" '[.[] | select(.state == "OPEN" and any(.body | splits("\\s+"); . == $fingerprint)) | .number] | first // empty')
 
 
 if [ -n "$EXISTING" ]; then
-  python3 "$GITHUB_READ" --check || exit $?
-  gh issue comment "$EXISTING" "${REPO_FLAG[@]}" --body "Seen again${ITER:+ on iteration ${ITER}}.
+  forge issue comment "$EXISTING" --repo "$REPO_NAME" --body "Seen again${ITER:+ on iteration ${ITER}}.
 
-${BODY_RAW}" >/dev/null 2>&1 || { python3 "$GITHUB_READ" --halt "Comment outcome unknown for #${EXISTING}; inspect before retrying"; exit 79; }
+${BODY_RAW}" >/dev/null || exit $?
   echo "$EXISTING"
   exit 0
 fi
@@ -191,8 +190,8 @@ SCOPE="${AREA:-$(echo "${ROUTE:-}" | sed -E 's#^/+##; s#/+$##; s#[^A-Za-z0-9._-]
 SCOPE="${SCOPE:-app}"
 FULL_TITLE="${BADGE} ${SCOPE}: ${TITLE}"
 
-BODY_TMP=$(mktemp)
-trap 'rm -f "$BODY_TMP"' EXIT
+BODY_TMP=$(mktemp); BOARD_TMP=$(mktemp)
+trap 'rm -f "$BODY_TMP" "$BOARD_TMP"' EXIT
 {
   # Board summary sits first so the project card is readable without opening it.
   echo "## Board summary"
@@ -237,30 +236,28 @@ if [ -n "$AREA" ]; then LABELS+=("area:${AREA}"); fi
 if [ -n "$CATEGORY" ]; then LABELS+=("qa:${CATEGORY}"); fi
 if [ -n "$SUGGESTED_SKILL" ]; then LABELS+=("skill:${SUGGESTED_SKILL}"); fi
 
-# `gh issue create` hard-fails on an unknown label, which would lose the finding
+# Creating an issue fails on an unknown label, which would lose the finding
 # entirely. Create them best-effort first.
 for l in "${LABELS[@]}"; do
-  python3 "$GITHUB_READ" --check || exit $?
-  gh label create "$l" "${REPO_FLAG[@]}" --color D93F0B --force >/dev/null 2>&1 || true
+  forge run check || exit $?
+  forge label ensure "$l" --repo "$REPO_NAME" --color D93F0B --best-effort >/dev/null 2>&1 || true
 done
 LABEL_ARGS=()
 for l in "${LABELS[@]}"; do LABEL_ARGS+=(--label "$l"); done
 
-python3 "$GITHUB_READ" --check || exit $?
-ISSUE_URL=$(gh issue create "${REPO_FLAG[@]}" --title "$FULL_TITLE" --body-file "$BODY_TMP" "${LABEL_ARGS[@]}") \
-  || { python3 "$GITHUB_READ" --halt "Issue creation response failed; reconcile fingerprint ${FINGERPRINT} before retrying"; exit 79; }
-ISSUE_N=$(basename "$ISSUE_URL")
+ISSUE=$(forge issue create --repo "$REPO_NAME" --title "$FULL_TITLE" --body-file "$BODY_TMP" "${LABEL_ARGS[@]}") \
+  || { RC=$?; echo "fingerprint ${FINGERPRINT}: look for it before filing again" >&2; exit "$RC"; }
+ISSUE_N=$(echo "$ISSUE" | jq -r .number)
 
 # --- promote onto the board -------------------------------------------------
 # Past this point the issue exists, so the number goes to stdout no matter what:
 # exit 71 tells the caller "filed, needs a manual move" rather than losing it.
+#
+# The QA board is found by title, so it is not the one the config names.
+echo "$QA_BOARD" > "$BOARD_TMP"
 promote() {
-  local item_id project_id field_json field_id option_id
-  python3 "$GITHUB_READ" --check || return $?
-  item_id=$(gh project item-add "$NUMBER" --owner "$OWNER" --url "$ISSUE_URL" --format json --jq '.id') || { python3 "$GITHUB_READ" --halt "Project item add outcome unknown for issue #${ISSUE_N}; reconcile before retrying"; return 79; }
-  project_id=$(python3 "$GITHUB_READ" --kind scalar -- project view "$NUMBER" --owner "$OWNER" --format json --jq '.id') || return $?
-  field_json=$(python3 "$GITHUB_READ" --kind fields -- project field-list "$NUMBER" --owner "$OWNER" --format json) || return $?
-  field_id=$(echo "$field_json" | jq -r '.fields[] | select(.name=="Status") | .id')
+  local item_id column rc=0
+  item_id=$(forge card add "$ISSUE_N" --url "$(echo "$ISSUE" | jq -r .url)" --config "$BOARD_TMP" | jq -r .id) || return $?
   # The requested name first, then the conventional aliases. A QA bug arrives
   # WITH a repro and evidence, so Ready is an honest fallback for it — unlike a
   # reviewer-filed refactor, which has neither and must wait for lint.
@@ -268,27 +265,20 @@ promote() {
   # Without this, a board whose columns do not include `Bug` lost every finding
   # to exit 71. Observed on a real board on 2026-08-20, whose Status options are
   # Todo/Ready/Building/QA/Review/Done/Blocked — no `Bug` among them.
-  local candidate
-  for candidate in "$TARGET_COLUMN" Bug Ready Todo Backlog Triage; do
-    option_id=$(echo "$field_json" | jq -r --arg c "$candidate" \
-      '.fields[] | select(.name=="Status") | .options[]? | select(.name==$c) | .id')
-    if [ -n "$option_id" ] && [ "$option_id" != "null" ]; then
-      [ "$candidate" = "$TARGET_COLUMN" ] || \
-        echo "note: no '${TARGET_COLUMN}' column on this board — filed the bug into '${candidate}'" >&2
-      break
-    fi
-  done
-  [ -n "$option_id" ] && [ "$option_id" != "null" ] || { echo "warn: no '${TARGET_COLUMN}' column and no alias (Bug, Ready, Todo, Backlog, Triage) on the Status field" >&2; return 1; }
-  python3 "$GITHUB_READ" --check || return $?
-  gh project item-edit --id "$item_id" --project-id "$project_id" \
-    --field-id "$field_id" --single-select-option-id "$option_id" >/dev/null || { python3 "$GITHUB_READ" --halt "Project column move outcome unknown for issue #${ISSUE_N}; reconcile before retrying"; return 79; }
+  column=$(forge card move "$ISSUE_N" "$TARGET_COLUMN" Bug Ready Todo Backlog Triage --id "$item_id" --config "$BOARD_TMP" | jq -r .status) || rc=$?
+  if [ "$rc" -eq 3 ]; then
+    echo "warn: no '${TARGET_COLUMN}' column and no alias (Bug, Ready, Todo, Backlog, Triage) on the Status field" >&2
+  elif [ "$rc" -eq 0 ] && [ "$column" != "$TARGET_COLUMN" ]; then
+    echo "note: no '${TARGET_COLUMN}' column on this board — filed the bug into '${column}'" >&2
+  fi
+  return "$rc"
 }
 
 if promote; then
   echo "$ISSUE_N"
 else
-  python3 "$GITHUB_READ" --check || { echo "$ISSUE_N"; exit 79; }
-  echo "warn: #${ISSUE_N} filed but not moved to '${TARGET_COLUMN}' on ${OWNER}/${NUMBER} — manual move required" >&2
+  forge run check || { echo "$ISSUE_N"; exit 79; }
+  echo "warn: #${ISSUE_N} filed but not moved to '${TARGET_COLUMN}' on '${PROJECT_TITLE}' (${OWNER}) — manual move required" >&2
   echo "$ISSUE_N"
   exit 71
 fi
