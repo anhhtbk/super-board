@@ -1364,7 +1364,14 @@ until then. If your host ends a command sooner, run the gate in the background, 
         data = {'title': f'Draft: {DRAFT.sub("", args.title)}' if args.draft else args.title,
                 'description': self.plain(self.text_of(args.body_file)), 'labels': self.routing(args.label),
                 'source_branch': head, 'target_branch': args.base or self.read('project')['defaultBranchRef']['name']}
-        made = self.write('POST', f'{self.path()}/merge_requests', data, f'Outcome unknown for opening "{args.title}"; look for it before retrying')
+        for left in range(14, -1, -1):
+            try:
+                made = self.write('POST', f'{self.path()}/merge_requests', data, f'Outcome unknown for opening "{args.title}"; look for it before retrying')
+                break
+            except self.forge.ForgeError as error:
+                if not left or self.board.best_effort or 'source_branch' not in str(error) or 'does not exist' not in str(error):
+                    raise
+            time.sleep(self.pace() * 2)  # GitLab lists a pushed branch in the background; this refusal made nothing
         return {'number': made['iid'], 'ref': f'!{made["iid"]}', 'url': made['web_url']}
 
     def read_draft(self, number):

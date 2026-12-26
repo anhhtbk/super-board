@@ -704,6 +704,15 @@ class Changes(Writes):
         self.assertExit(64, self.forge('change', 'create', '--title', 'T', *self.body('x'), '--label', 'status::qa'))
         self.assertEqual(self.bodies(), [])
 
+    def test_a_branch_that_was_just_pushed_is_waited_for(self):
+        late = {'match': 'POST projects/group%2Fteam%2Fapp/merge_requests', 'status': 400, 'body': {'message': {'source_branch': ['does not exist']}}}
+        self.has([{**late, 'times': 3}])
+        self.assertEqual(self.data('change', 'create', '--title', 'T', *self.body('x'), '--head', 'work')['number'], 13)
+        self.assertEqual((len(self.bodies()), len(self.now()['changes'])), (4, 2))
+        self.has([{**late, 'body': {'message': ['Another open merge request already exists']}}])
+        self.assertExit(69, self.forge('change', 'create', '--title', 'T', *self.body('x'), '--head', 'work'))
+        self.assertEqual(len(self.bodies()), 1)
+
     def test_out_of_draft(self):
         for title in ('Draft: T', '[DRAFT] T', '(draft)draft: T', 'draft - T'):
             self.has(title=title)
