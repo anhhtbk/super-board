@@ -8,7 +8,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'fixtures'))
-from wave_case import FREE, ROOT, WAVE, Barrier, WaveCase, change, issue, new_id  # noqa: E402
+from wave_case import FREE, PREFIX, ROOT, WAVE, Barrier, WaveCase, change, issue, new_id  # noqa: E402
 
 
 class Take(WaveCase):
@@ -149,6 +149,59 @@ class Plan(WaveCase):
         result = self.a.session.run('bash', self.PLANNER, '--config', self.a.board)
         self.assertExit(69, result, 'cannot read')
         self.assertNotIn('"cards"', result.stdout)
+
+
+class Continue(WaveCase):
+    """T11: the next machine goes on where the last one stopped."""
+
+    def setUp(self):
+        super().setUp()
+        self.branch(self.a, 'issue-101-export', 'one')
+        self.has(issue(101, 'Export', labels=['status::ready'], description=FREE),
+                 changes=[change(5, 'Export', source_branch='issue-101-export', sha=self.head(), description='Closes #101')])
+        config = self.claimed(self.a, (101, 'Ready'))['cards'][0]['config']
+        self.a.data('claim', 'yield', '--column', 'QA', '--tests', '3 passed', '--next', 'qa: look at the export', config=config)
+        self.b = self.second()
+        self.calls()
+
+    def test_t11_the_same_branch_and_change_at_the_same_commit(self):
+        self.git('--git-dir', self.bare, 'update-ref', f'{PREFIX}issue-999', self.head())
+        [card] = self.claimed(self.b, (101, 'QA'))['cards']
+        self.assertEqual(card['resume'], {'branch': 'issue-101-export', 'sha': self.head(), 'change': 5, 'tests': '3 passed', 'next': 'qa: look at the export'})
+        self.assertEqual(self.git('rev-parse', 'refs/remotes/origin/issue-101-export', cwd=self.b.root), self.head())
+        self.assertNotIn('issue-999', self.git('for-each-ref', cwd=self.b.root), 'no lock of another card was fetched')
+        self.assertEqual(([what for what, _ in self.written()], len(self.now()['changes'])), (['ASSIGN'], 1))
+
+    def test_work_that_moved_on_is_for_a_person_until_a_person_said_yes(self):
+        old = self.head()
+        self.branch(self.a, 'issue-101-export', 'two')
+        self.update(5, 'changes', sha=self.head())
+        wave = self.claimed(self.b, (101, 'QA'))
+        self.assertEqual((wave['cards'], [row['number'] for row in wave['person']], self.locked(), self.issue()['assignees']), ([], [101], {}, []))
+        self.assertIn(old[:12], wave['person'][0]['reason'])
+        wave = self.claimed(self.b, (101, 'QA'), more=('--accept', f'101={old}'))
+        self.assertEqual((wave['cards'], len(wave['person'])), ([], 1), 'the yes was for another commit')
+        [card] = self.claimed(self.b, (101, 'QA'), more=('--accept', f'101={self.head()}'))['cards']
+        self.assertEqual((card['resume']['sha'], card['resume']['change']), (self.head(), 5))
+        self.b.data('claim', 'release', config=card['config'])
+        self.assertEqual(len(self.claimed(self.a, (101, 'QA'))['cards']), 1, 'the yes is on GitLab, for every machine')
+
+    def test_a_change_gitlab_shows_at_another_commit_is_left_for_later(self):
+        self.update(5, 'changes', sha='c' * 40)
+        wave = self.claimed(self.b, (101, 'QA'))
+        self.assertEqual((wave['cards'], [row['state'] for row in wave['skipped']], self.locked()), ([], ['CHANGED'], {}))
+
+    def test_a_branch_nobody_wrote_down_is_continued_and_two_are_for_a_person(self):
+        self.update(101, notes=[], labels=['status::ready'])
+        state = self.now()
+        self.gitlab({**state, 'changes': []})
+        [card] = self.claimed(self.b, (101, 'Ready'))['cards']
+        self.assertEqual(card['resume'], {'branch': 'issue-101-export', 'sha': self.head(), 'change': None, 'tests': '', 'next': ''})
+        self.b.data('claim', 'release', config=card['config'])
+        self.branch(self.a, 'issue-101-again', 'three')
+        wave = self.claimed(self.b, (101, 'Ready'))
+        self.assertEqual((wave['cards'], len(wave['person']), self.locked()), ([], 1, {}))
+        self.assertIn('issue-101-again', wave['person'][0]['reason'])
 
 
 if __name__ == '__main__':

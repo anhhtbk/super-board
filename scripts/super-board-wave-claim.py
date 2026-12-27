@@ -3,13 +3,15 @@
 Only the run loop calls this (references/run-workflow.md, "Shared board"). The lock and the claim are
 super-board-forge.py's; this decides which cards to ask for, and what a no means for the wave.
 
-    super-board-wave-claim.py take --config <board> --cards <plan.json|-> [--run <uuid>]
+    super-board-wave-claim.py take --config <board> --cards <plan.json|-> [--run <uuid>] [--accept <n>=<sha|none>]...
 
 take    Walks the plan's cards in its order and claims each, until this machine's slots are full or
         the list ends. Prints {run, slots, cards, skipped, person, unknown}. A card in cards has a claim:
         config is the only --config its lanes may use. skipped: somebody else has it, or it changed
         since the plan. person: a person has to look first, and it is not claimed. unknown: nobody
         could verify it, so it keeps its lock and its slot. Without --run it starts a run and names it.
+        resume of a card: the branch, commit and change to go on with, fetched already; null when
+        nobody began it. --accept: a person has looked at this commit of #n, so go on from it.
 
 Exit: 0, also when no card was free · 64 usage · 66 or 69 nothing may be dispatched, and what was
 claimed is given back · 79 the run halted.
@@ -32,6 +34,15 @@ found.loader.exec_module(forge)
 def state_of(problem):
     """What a lock said, or None when it was not a lock that said no."""
     return (problem.data or {}).get('state')
+
+
+def short(sha):
+    return sha[:12] if sha else 'no commit'
+
+
+def accepted(text):
+    number, _, sha = text.partition('=')
+    return forge.positive(number), sha if sha == 'none' else forge.full_sha(sha)
 
 
 class Wave:
@@ -60,8 +71,58 @@ class Wave:
             except forge.ForgeError as problem:
                 self.refused(card, problem, wave)
             else:
-                wave['cards'].append({**card, **{name: claim[name] for name in ('config', 'claim_id', 'change', 'checkpoint')}})
+                wave['cards'].append({**card, 'config': claim['config'], 'claim_id': claim['claim_id']})
+                try:
+                    wave['cards'][-1]['resume'] = self.resume(card['number'], claim)
+                except forge.ForgeError as problem:
+                    if state_of(problem) not in ('CHANGED', 'INVALID'):
+                        self.give_back(problem, wave)
+                    forge.call('claim', 'release', '--config', wave['cards'].pop()['config'])
+                    self.refused(card, problem, wave)
         return wave
+
+    def resume(self, number, claim):
+        """Where to go on: the branch and commit of the last machine, here to check out. None for a card nobody began."""
+        change, saved, accepted = claim['change'], claim['checkpoint'] or {}, dict(self.args.accept).get(number, '')
+        there = self.branches(number)
+        if len(there) > 1 and not change:
+            self.person(number, f'#{number} has the branches {", ".join(sorted(there))} and no change says which one counts')
+        branch = change['branch'] if change else next(iter(there), None)
+        sha = there.get(branch)
+        if change and sha != change['sha']:
+            raise forge.ForgeError(forge.CLAIM_LOST, f'!{change["number"]} is at {change["sha"]} on GitLab, and {branch} at {sha}', {'state': 'CHANGED'})
+        if saved and (not saved['current'] or saved['branch'] != branch):
+            if accepted != (sha or 'none'):
+                self.person(number, f'#{number} was left at {short(saved["sha"])} and is now at {short(sha)}: a person has to look at what came in between')
+        if branch:
+            self.fetch(number, branch, sha)
+        if accepted == (sha or 'none'):
+            try:
+                forge.call('claim', 'checkpoint', '--next', 'go on: a person has looked at this commit', '--config', claim['config'])
+            except forge.ForgeError as problem:
+                if problem.code != forge.REFUSED or state_of(problem):
+                    raise
+                self.person(number, str(problem))
+        return branch and {'branch': branch, 'sha': sha, 'change': change and change['number'], 'tests': saved.get('tests', ''), 'next': saved.get('next', '')}
+
+    def branches(self, number):
+        """{branch: SHA} of an issue's branches on the remote."""
+        there = self.adapter.git.remote_branches([f'issue-{number}-*', f'loop/issue-{number}'])
+        if there is None:
+            raise forge.ForgeError(forge.REFUSED, 'the remote cannot be asked which branches it has')
+        return there
+
+    def fetch(self, number, branch, sha):
+        """Exactly this branch: a plain fetch would bring every lock along."""
+        ref = f'refs/remotes/origin/{branch}'
+        done = self.adapter.git.run('fetch', '--no-tags', '--quiet', 'origin', f'+refs/heads/{branch}:{ref}')
+        if done.returncode:
+            raise forge.ForgeError(forge.REFUSED, f'{branch} cannot be fetched: {done.stderr.strip()[-300:]}')
+        if forge.git('rev-parse', ref) != sha:
+            raise forge.ForgeError(forge.CLAIM_LOST, f'{branch} of #{number} moved while it was fetched', {'state': 'CHANGED'})
+
+    def person(self, number, reason):
+        raise forge.ForgeError(forge.CONFIG, reason, {'state': 'INVALID', 'card': number})
 
     def plan(self):
         text = sys.stdin.read() if self.args.cards == '-' else Path(self.args.cards).read_text(encoding='utf-8')
@@ -101,6 +162,7 @@ def main(argv):
     take.add_argument('--config', required=True)
     take.add_argument('--cards', required=True)
     take.add_argument('--run', type=forge.run_id)
+    take.add_argument('--accept', type=accepted, action='append', default=[], metavar='N=SHA')
     args = parser.parse_args(argv)
     try:
         said = getattr(Wave(args), args.verb)()

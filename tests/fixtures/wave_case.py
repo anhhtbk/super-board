@@ -28,6 +28,17 @@ class WaveCase(OwnerCase):
     def claimed(self, machine, *cards, code=0, more=()):
         return self.said(code, self.wave(machine, 'take', '--cards', self.listed(machine, *cards), *more))
 
+    def branch(self, machine, name, words, where=None):
+        """A commit on a work branch, pushed past every check, as somebody outside the board would."""
+        where = where or machine.root
+        if self.git('branch', '--show-current', cwd=where) != name:
+            self.git('checkout', '-q', '-b', name, cwd=where)
+        self.git('commit', '-q', '--allow-empty', '-m', words, cwd=where)
+        self.git('push', '-q', self.bare, f'HEAD:refs/heads/{name}', cwd=where)
+
+    def head(self, where=None):
+        return self.git('rev-parse', 'HEAD', cwd=where or self.root)
+
     def locked(self):
         """{issue: claim_id} of the locks on the remote."""
         found = {}
