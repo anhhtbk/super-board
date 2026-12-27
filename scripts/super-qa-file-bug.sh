@@ -35,7 +35,8 @@
 # Config: $SUPER_QA_CONFIG names one, else the project's active board.
 # Body checks bypass: SUPER_QA_ALLOW_WEAK_BODY=1 (not during autonomous runs).
 #
-# Stdout: the issue number — new, or the existing one on a fingerprint hit.
+# Stdout: the issue number — new, or the existing one on a fingerprint hit. When another
+# machine works on that one, it gets no comment and stderr says so (exit 0).
 # Exits:  0 ok · 64 bad args · 66 unreadable/weak body · 70 GH API failure
 #         71 issue filed but board promote failed (number still on stdout)
 set -uo pipefail
@@ -176,7 +177,11 @@ EXISTING=$(printf '%s' "$ISSUES_JSON" | jq -r --arg fingerprint "$FINGERPRINT" '
 if [ -n "$EXISTING" ]; then
   forge issue comment "$EXISTING" --repo "$REPO_NAME" --body "Seen again${ITER:+ on iteration ${ITER}}.
 
-${BODY_RAW}" >/dev/null || exit $?
+${BODY_RAW}" >/dev/null || {
+    RC=$?
+    [ "$RC" -eq 11 ] || exit "$RC"
+    echo "warn: #${EXISTING} is worked on by someone else, so it got no comment" >&2
+  }
   echo "$EXISTING"
   exit 0
 fi

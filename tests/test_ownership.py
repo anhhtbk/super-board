@@ -12,7 +12,7 @@ import unittest
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'fixtures'))
-from owner_case import FORGE, FREE, PREFIX, PROJECT, OwnerCase, change, forge, issue, new_id, note  # noqa: E402
+from owner_case import FORGE, FREE, PREFIX, PROJECT, ROOT, OwnerCase, change, forge, issue, new_id, note  # noqa: E402
 
 
 class VerbTable(unittest.TestCase):
@@ -322,6 +322,70 @@ class SharedBoard(Claimed):
         self.git('checkout', '-q', '-b', 'sb-lock/v1/issue-9', cwd=self.root)
         self.assertExit(64, self.a.forge('change', 'push', config=alone))
         self.assertEqual(self.changed(), ['create'])
+
+
+class Filing(Claimed):
+    """The scripts that file findings: decisions 12 and 13 of the plan."""
+
+    def setUp(self):
+        super().setUp()
+        self.body, key = ROOT / 'tests/fixtures/collect/tickets/fix-prs-date-only-parsing.md', 'prs|dates|local-getters'
+        self.update(102, description=f'{FREE}\n{key}\n')
+        words = ('--title', 'Dates are a day off', '--body-file', self.body)
+        self.scripts = {
+            'qa': lambda key: ('super-qa-file-bug.sh', *words, '--fingerprint', key),
+            'review': lambda key: ('super-review-file-refactor.sh', '--config', self.claimed, *words, '--fingerprint', key),
+            'collect': lambda key: ('../skills/super-collect/scripts/super-collect-file.sh', '--config', self.claimed, '--type', 'fix', '--source', 'prs', *words, '--fingerprint', key, '--yes')}
+
+    def file(self, name, key='prs|dates|local-getters', config=None):
+        script, *arguments = self.scripts[name](key)
+        return self.a.session.run('env', f'SUPER_QA_CONFIG={config or self.claimed}', f'SUPER_BOARD_BIN={ROOT / "scripts"}', 'SUPER_QA_ALLOW_WEAK_BODY=1', ROOT / 'scripts' / script, *arguments)
+
+    def test_a_finding_becomes_a_card_and_leaves_no_lock(self):
+        for number, name in enumerate(self.scripts, 103):
+            with self.subTest(name):
+                result = self.file(name, f'prs|{name}|one')
+                self.assertExit(0, result)
+                self.assertEqual(result.stdout, f'{number}\n')
+                self.assertIn('create', self.changed(f'{PREFIX}issue-{number}'), 'the new card was placed under its own lock')
+                self.assertEqual([label for label in self.issue(number)['labels'] if 'status' in label], ['status::ready' if name != 'collect' else 'status::backlog'])
+        self.assertEqual(list(self.refs()), [PREFIX + 'issue-101'])
+
+    def test_a_card_another_worker_holds_gets_no_comment_and_nothing_stops(self):
+        b = self.second()
+        held = b.data('claim', 'take', '102', '--run', new_id(), '--stage', 'qa', '--column', 'QA')['config']
+        for name in self.scripts:
+            with self.subTest(name):
+                self.calls()
+                result = self.file(name)
+                self.assertExit(0, result)
+                self.assertEqual((result.stdout, self.written(), self.a.halt.exists()), ('102\n', [], False))
+                self.assertIn('#102 is worked on by someone else', result.stderr)
+        b.data('claim', 'release', config=held)
+        self.assertExit(0, self.file('collect'))
+        self.assertIn('Seen again by super-collect', self.issue(102)['notes'][-1]['body'], 'and it is said the next time')
+
+    def test_a_card_that_cannot_be_placed_is_filed_and_the_run_goes_on(self):
+        for number, name in enumerate(self.scripts, 103):
+            with self.subTest(name):
+                self.fault({'match': 'POST projects/%s/issues ' % quote(PROJECT, safe=''), 'after': True,
+                            'run': ['git', '--git-dir', str(self.bare), 'update-ref', f'{PREFIX}issue-{number}', self.refs()[PREFIX + 'issue-101']]})
+                result = self.file(name, f'prs|{name}|two')
+                self.assertExit(71, result)
+                self.assertEqual((result.stdout.split(), self.a.halt.exists()), ([str(number)], False))
+        self.fault()
+        self.assertExit(0, self.file('collect', 'prs|another|one'))
+
+    def test_a_card_that_cannot_be_adopted_now_can_be_later(self):
+        self.gitlab({**self.now(), 'issues': [*self.now()['issues'], issue(103, 'By hand')]})
+        def adopt():
+            return self.a.session.run('env', f'SUPER_BOARD_BIN={ROOT / "scripts"}', ROOT / 'skills/super-collect/scripts/super-collect-file.sh', '--config', self.claimed, '--type', 'bug', '--adopt', '103', '--yes')
+        self.git('--git-dir', self.bare, 'update-ref', f'{PREFIX}issue-103', self.refs()[PREFIX + 'issue-101'])
+        self.assertExit(71, adopt())
+        self.assertEqual((self.issue(103)['labels'], self.a.halt.exists()), ([], False))
+        self.lose(103)
+        self.assertExit(0, adopt())
+        self.assertIn('status::backlog', self.issue(103)['labels'])
 
 
 class Operator(Claimed):

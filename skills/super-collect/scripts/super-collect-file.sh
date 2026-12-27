@@ -123,6 +123,10 @@ if [ "${SB_COLLECT_LOCK_HELD:-}" != "$LOCK_KEY" ]; then
   exec python3 "$STATE" --config "$CONFIG" --repo "$STATE_REPO" --lock -- "$0" "${ORIGINAL_ARGS[@]}"
 fi
 state() { python3 "$STATE" --config "$CONFIG" --repo "$STATE_REPO" --action "$1" --fingerprint "${FP:-adopt|$ADOPT}" --digest "${DIGEST:-}" --issue "${2:-}"; }
+SHARED=$(jq -r '.distributed.enabled // false' "$CONFIG")
+# With several machines on the board, a lock can refuse a write. Nothing was sent then, so nothing
+# is unclear: this one is left for the next time, and the run goes on.
+refused() { [ "$SHARED" = true ] && forge run check >/dev/null 2>&1; }
 DIGEST=""
 if [ -n "$BODY_FILE" ]; then
   DIGEST=$(python3 -c 'import hashlib,sys; print(hashlib.sha256((sys.argv[1]+"\0").encode()+open(sys.argv[2],"rb").read()).hexdigest())' "$SOURCE" "$BODY_FILE") || exit 70
@@ -211,7 +215,7 @@ if [ -n "$ADOPT" ]; then
   if [ "$ON_BOARD" != 0 ]; then echo "$ADOPT"; exit 0; fi
   state begin "$ADOPT" || exit $?
   tag "$ADOPT" "$TYPE" "source:collect" ${EXTRA_LABELS[@]+"${EXTRA_LABELS[@]}"} || { RC=$?; echo "$ADOPT"; exit "$RC"; }
-  place "$ADOPT" "$URL" || { RC=$?; echo "$ADOPT"; [ "$RC" -eq 79 ] && exit 79; echo "warn: #${ADOPT} not placed in '${HOLD}'" >&2; exit 71; }
+  place "$ADOPT" "$URL" || { RC=$?; echo "$ADOPT"; if refused; then state known-failure || exit $?; RC=71; fi; [ "$RC" -eq 79 ] && exit 79; echo "warn: #${ADOPT} not placed in '${HOLD}'" >&2; exit 71; }
   state success "$ADOPT" || exit $?
   echo "$ADOPT"; exit 0
 fi
@@ -237,7 +241,16 @@ if [ -n "$OPEN_HIT" ]; then
   state begin "$OPEN_HIT" || exit $?
   forge issue comment "$OPEN_HIT" ${REPO_FLAG[@]+"${REPO_FLAG[@]}"} --body "Seen again by super-collect (${SOURCE}).
 
-$(cat "$BODY_FILE")" >/dev/null 2>&1 || { forge run halt "Collector comment outcome unknown for #${OPEN_HIT}; reconcile before retrying"; echo "$OPEN_HIT"; exit 79; }
+$(cat "$BODY_FILE")" >/dev/null 2>&1 || {
+    RC=$?
+    if refused; then
+      state known-failure || exit $?
+      echo "$OPEN_HIT"
+      if [ "$RC" -eq 11 ]; then echo "warn: #${OPEN_HIT} is worked on by someone else, so it got no comment" >&2; exit 0; fi
+      echo "warn: the comment on #${OPEN_HIT} was refused" >&2; exit "$RC"
+    fi
+    forge run halt "Collector comment outcome unknown for #${OPEN_HIT}; reconcile before retrying"; echo "$OPEN_HIT"; exit 79
+  }
   state success "$OPEN_HIT" || exit $?
   echo "$OPEN_HIT"; exit 0
 fi
@@ -287,14 +300,15 @@ cat "$ERR" >&2; rm -f "$ERR"
 N=$(echo "$OUT" | tail -1)
 # A child may have created the issue before a required placement read failed.
 # Preserve its identity without tagging or making further writes after the halt.
+if [ "$RC" -ne 0 ] && [ -z "$N" ] && refused; then state known-failure || true; exit "$RC"; fi
 if [ "$RC" -eq 79 ]; then [ -z "$N" ] || echo "$N"; exit 79; fi
 if [ "$RC" -eq 64 ] || [ "$RC" -eq 66 ]; then state known-failure || true; fi
 case "$N" in ''|*[!0-9]*) die "filer failed (exit ${RC})" "$([ "$RC" -ne 0 ] && echo "$RC" || echo 70)" ;; esac
-if [ "$RC" -ne 0 ]; then
+if [ "$RC" -ne 0 ] && ! refused; then
   forge run halt "Collector filing/placement incomplete for #${N}; reconcile before retrying"
   echo "$N"; exit 79
 fi
 tag "$N" "source:collect" "collect:${SOURCE}" ${EXTRA_LABELS[@]+"${EXTRA_LABELS[@]}"} || { RC=$?; echo "$N"; exit "$RC"; }
-if [ "$RC" -eq 0 ]; then state success "$N" || exit $?; fi
+state success "$N" || exit $?
 echo "$N"
 exit "$RC"

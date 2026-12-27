@@ -20,7 +20,8 @@
 #     [--files "src/a.ts,src/b.ts"] [--strength strong|worth-exploring|speculative] \
 #     [--area <area>] [--pr <number>] [--column <name>]
 #
-# Stdout: the issue number (new, or the existing one on a fingerprint hit).
+# Stdout: the issue number (new, or the existing one on a fingerprint hit). When another
+# machine works on that one, it gets no comment and stderr says so (exit 0).
 set -euo pipefail
 
 CONFIG=""; TITLE=""; BODY_FILE=""; FINGERPRINT=""
@@ -86,7 +87,11 @@ if [ -n "$EXISTING" ]; then
   forge issue comment "$EXISTING" ${REPO_FLAG[@]+"${REPO_FLAG[@]}"} \
     --body "Seen again during review${PR:+ of #${PR}}.
 
-$(cat "$BODY_FILE")" >/dev/null || exit $?
+$(cat "$BODY_FILE")" >/dev/null || {
+    RC=$?
+    [ "$RC" -eq 11 ] || exit "$RC"
+    echo "warn: #${EXISTING} is worked on by someone else, so it got no comment" >&2
+  }
   echo "$EXISTING"
   exit 0
 fi

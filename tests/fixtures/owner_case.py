@@ -11,7 +11,7 @@ from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fake_glab import change, issue, note, world  # noqa: E402,F401
-from forge_case import FORGE  # noqa: E402
+from forge_case import FORGE, ROOT  # noqa: E402,F401
 from lock_case import PREFIX, forge, lock, new_id  # noqa: E402,F401
 from test_lock_supervisor import PROJECT, BoardCase  # noqa: E402
 
