@@ -103,7 +103,7 @@ if [ -n "$ITEMS_FILE" ]; then
 else
   # Back into the item-list shape --items takes.
   ITEMS=$(forge card list | jq '{items: [ .[] | {id, status, title, labels: [(.labels // [])[].name],
-                                                 content: {type, number, title, url}} ]}')
+                                                 content: {type, number, title, url, assignees}} ]}')
 fi
 
 # `variant` was removed in v3.0.0 (labels route cards now). Absent or "full" is

@@ -15,7 +15,7 @@ The interface every super-board script, skill and hook uses to reach a forge (Gi
 
 | Verb | Job |
 |---|---|
-| `card list` | Every card with its column, in board order. `--item-list` picks the `gh project item-list` read on GitHub and does nothing on GitLab. With `--best-effort` GitHub reads at most 2,000 cards and leaves `url` and `id` null |
+| `card list` | Every card with its column, in board order. `--item-list` picks the `gh project item-list` read on GitHub and does nothing on GitLab. With `--best-effort` GitHub reads at most 2,000 cards and leaves `url`, `id` and `assignees` null |
 | `card status N` | The column of one card; 3 when it is not on the board |
 | `card add N` | Put an issue on the board in the first column. Returns `{"id"}`, null on GitLab |
 | `card move N <column>…` | Move a card already on the board. With `--id <card id>` it takes several columns and uses the first the board has, 3 when it has none; `--ids` passes the `ids` of `board inspect --columns`, plus `project` from `board inspect --id`, so they are not read again |
@@ -73,7 +73,7 @@ The interface every super-board script, skill and hook uses to reach a forge (Gi
 | Issue | `number title body url state stateReason labels comments assignees closed` |
 | Change | `number ref title body url state labels comments headRefName headRefOid baseRefName mergeCommit files additions deletions changedFiles` |
 | Repo | `nameWithOwner owner defaultBranchRef` |
-| Card | the issue's `number title url labels assignees`, plus `type` (`Issue` or `PullRequest`), `status` (the column) and `id` (the card's own id; opaque). GitHub returns `assignees: null`, because today's query does not read it; GitLab returns `id: null` |
+| Card | the issue's `number title url labels assignees`, plus `type` (`Issue` or `PullRequest`), `status` (the column) and `id` (the card's own id; opaque). `assignees` is a list of `{login}`, empty when nobody is there; the wave planner leaves out a card that has one. GitLab returns `id: null` |
 
 - States are `OPEN`, `CLOSED` and, for changes, `MERGED`.
 - `stateReason` is `COMPLETED`, `NOT_PLANNED`, `REOPENED` or `null`.

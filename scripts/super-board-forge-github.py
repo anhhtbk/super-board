@@ -389,7 +389,8 @@ class Adapter:
             content = item.get('content') or {}
             cards.append({'number': content.get('number'), 'title': content.get('title') or item.get('title'), 'url': content.get('url'),
                           'type': content.get('type'), 'status': item.get('status'), 'id': item.get('id'),
-                          'labels': [{'name': name} for name in item.get('labels') or []]})
+                          'labels': [{'name': name} for name in item.get('labels') or []],
+                          'assignees': [{'login': login} for login in item.get('assignees') or []]})
         return cards
 
     def card_pages(self, owner, number):
