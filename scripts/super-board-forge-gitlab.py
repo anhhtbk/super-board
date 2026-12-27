@@ -664,6 +664,31 @@ until then. If your host ends a command sooner, run the gate in the background, 
             self.fail(self.forge.CONFIG, f'the project {self.board.repo()} was renamed to {now}: set gitlab.project to the new path')
         return {'nameWithOwner': now, 'owner': {'login': now.rsplit('/', 1)[0]}, 'defaultBranchRef': {'name': project['default_branch']}}
 
+    # ── locks across machines ───────────────────────────────────────────
+    def read_lock_account(self):
+        """(project id, project path, bot id, bot name): the ids a lock carries."""
+        try:
+            me, project = self.one('user'), self.one(self.path())
+        except Missing as error:
+            raise Problem(str(error), final=True) from None
+        return project['id'], project['path_with_namespace'], me['id'], me['username']
+
+    def locks(self):
+        """The locks of this board. They write no halt file: a lost lock stops one card, not the run."""
+        return self.forge.load('super-board-forge-lock.py').connect(self)
+
+    def lock_list(self, args):
+        return self.locks().list()
+
+    def lock_inspect(self, args):
+        locks = self.locks()
+        return locks.inspect(locks.issue(args.issue) if args.issue is not None else locks.target(args.target))
+
+    def lock_probe(self, args):
+        if not args.apply:
+            return {'applied': False, 'steps': ['create', 'read', 'renew', 'delete']}
+        return {'applied': True, **self.locks().probe()}
+
     def read_answer(self, path):
         """What GitLab says to one GET, a refusal included: board inspect tells refusals apart."""
         answer = self.ask([path])

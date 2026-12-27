@@ -65,6 +65,11 @@ Verbs
   repo get                    the repo this board uses; --live asks the forge itself
   repo raw-url <path>...      image URLs pinned to the commit --sha, one per line. Offline
   user permission <user>      what this user may do in the repo
+  lock list                   GitLab: every lock of the project, one owner per issue across machines. Output is
+                              JSON, with --json or without. OWNED: this clone's. stale is only a warning
+  lock inspect                one of them: --issue <n>, or --target <branch> for its merge lock
+  lock probe                  for a person: can the bot create, renew and delete a lock here? Says what it would
+                              do; --apply does it, on a lock of its own
   auth status                 who the forge CLI is logged in as; 66 when it is not
   auth bot                    GitLab, for a person: create the bot the config names, or give it a new token
                               on this machine. Safe to repeat. --maintainer: that role instead of Developer
@@ -199,12 +204,12 @@ def board_key(config):
 
 
 def find_config(explicit=None, root=None, repo=None):
-    """The config to use, or {} when the project has none. Configs of one forge that
+    """The config to use, or {} when the project has none. explicit: a path, or a config already read. Configs of one forge that
     name different repos give {'forge', 'ambiguous'}: enough for the halt file and for
     a call with --repo, an error for anything else. On GitLab --repo picks the config,
     which also says which server and which bot."""
     if explicit:
-        return read_config(explicit)
+        return explicit if isinstance(explicit, dict) else read_config(explicit)
     root = Path(root or git('rev-parse', '--show-toplevel') or '.')
     active = root / STATE / 'active'
     if active.is_file():
@@ -238,7 +243,7 @@ class Board:
     """What an adapter needs to know about the call."""
 
     def __init__(self, config=None, repo=None, best_effort=False):
-        self.config, self.config_file = find_config(config, repo=repo), config
+        self.config, self.config_file = find_config(config, repo=repo), None if isinstance(config, dict) else config
         self.forge = forge_of(self.config)
         self.repo_override = repo
         self.best_effort = best_effort
@@ -389,6 +394,9 @@ VERBS = {
     'repo raw-url': (None, True, [(('--sha',), {'required': True}), (('paths',), {'nargs': '+'})]),
     'user permission': (None, True, [(('login',), {})]),
     'repo get': ('repo', True, [(('--live',), {'action': 'store_true'})]),
+    'lock list': (None, False, [(('--json',), {'action': 'store_true'})]),
+    'lock inspect': (None, False, [(('--issue',), {'type': positive}), (('--target',), {}), (('--json',), {'action': 'store_true'})]),
+    'lock probe': (None, False, [(('--apply',), {'action': 'store_true'})]),
     'auth status': (None, True, []),
     'auth bot': (None, False, [(('--maintainer',), {'action': 'store_true'})]),
     'auth renew': (None, False, []),
@@ -402,7 +410,7 @@ VERBS = {
 
 
 # verb: options of which exactly one must be given
-ONE_OF = {'board inspect': ('columns', 'id', 'title', 'access'), 'issue comment': ('body', 'body_file'), 'change comment': ('body', 'body_file')}
+ONE_OF = {'board inspect': ('columns', 'id', 'title', 'access'), 'lock inspect': ('issue', 'target'), 'issue comment': ('body', 'body_file'), 'change comment': ('body', 'body_file')}
 
 
 def parse(argv):

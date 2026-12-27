@@ -29,6 +29,7 @@ ADAPTERS = {
     'scripts/super-board-forge-github.py': 'the GitHub adapter',
     'scripts/super-board-forge-gitlab.py': 'the GitLab adapter',
     'scripts/super-board-forge-git.py': 'pushes and deletes branches for every adapter',
+    'scripts/super-board-forge-lock.py': 'moves the lock refs, and no other, by compare-and-swap',
     'scripts/super-board-github-read.py': 'inside the GitHub adapter: tries and halt file',
     'scripts/super-board-card.sh': 'inside the GitHub adapter: project board calls',
 }
