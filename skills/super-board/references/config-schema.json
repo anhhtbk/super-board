@@ -22,6 +22,15 @@
   // project: the full path, never the numeric id. One project, one config.
   // "gitlab": { "url": "https://gitlab.example.com", "project": "group/team/app" },
 
+  // GitLab only: several machines work on this board, and a Git ref per issue says who has it. Absent or
+  // "enabled": false is a board of one machine, as before. The same block on every machine. Needs
+  // worker_backend "workflow", host "claude", max_workers of 1 or more, and one bot per machine.
+  // protocol: 1. heartbeat_seconds: 30 or more, default 120. stale_after_seconds: 3 heartbeats or more,
+  // default 600; it only warns. auto_takeover: always false, a person recovers a lock ("lock recover").
+  // bots: the bot of every machine. merge_policy.default absent means "human" here.
+  // "distributed": { "enabled": true, "protocol": 1, "heartbeat_seconds": 120, "stale_after_seconds": 600,
+  //                  "auto_takeover": false, "bots": ["app-bot-anna", "app-bot-ben"] },
+
   "project": {
     "owner": "<github-owner>",
     "title": "<project title on GitHub>",

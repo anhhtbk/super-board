@@ -386,6 +386,26 @@ BEFORE=$(snapshot "$T")
 [ "$(snapshot "$T")" = "$BEFORE" ] || fail "a second install changed the tree: $(diff <(echo "$BEFORE") <(snapshot "$T"))"
 rm -rf "$T"
 
+# 17b — an install from before shared boards gets their scripts and hook; its config and its own hooks stay as they are.
+T=$(mktemp -d)
+"$INSTALL" "$T" >/dev/null 2>&1
+mkdir -p "$T/.claude/super-board/configs"
+echo '{"forge":"gitlab","gitlab":{"url":"https://gitlab.test","project":"g/a"}}' > "$T/.claude/super-board/configs/a.json"
+cp "$T/.claude/super-board/configs/a.json" "$T/a.before"
+for new in bin/super-board-forge-lock.py bin/super-board-forge-claim.py bin/super-board-forge-shared.py bin/super-board-wave-claim.py hooks/guard-shared-board.py; do
+  rm -f "$T/.claude/$new" "$T/.agents/$new"
+done
+jq '(.hooks.PreToolUse[].hooks) |= map(select(.command | test("guard-shared-board") | not)) | .hooks.PreToolUse += [{matcher:"Bash",hooks:[{type:"command",command:"my-own-hook"}]}]' \
+  "$T/.claude/settings.json" > "$T/s.json" && mv "$T/s.json" "$T/.claude/settings.json"
+"$INSTALL" "$T" >/dev/null 2>&1
+for new in bin/super-board-forge-lock.py bin/super-board-forge-claim.py bin/super-board-forge-shared.py bin/super-board-wave-claim.py hooks/guard-shared-board.py; do
+  [ -f "$T/.claude/$new" ] || fail "upgrade: $new is missing"
+done
+cmp -s "$T/a.before" "$T/.claude/super-board/configs/a.json" || fail "upgrade: the config was changed"
+jq -e '[.hooks.PreToolUse[].hooks[].command] | (map(select(test("guard-shared-board"))) | length == 1) and any(. == "my-own-hook")' "$T/.claude/settings.json" >/dev/null \
+  || fail "upgrade: the new hook must be wired once and the user's own hook kept"
+rm -rf "$T"
+
 # 18 — a host folder whose skills/ (or bin/) is itself a link into .agents/ is already shared:
 #      nothing is replaced, nothing loops, the neighbours survive.
 T=$(mktemp -d); mkdir -p "$T/.agents/skills" "$T/.agents/bin" "$T/.claude"
@@ -416,4 +436,4 @@ doc = re.search(r"```json\n(.*?)```", open(sys.argv[1]).read(), re.S).group(1)
 sys.exit(0 if json.loads(doc) == json.load(open(sys.argv[2])) else 1)
 PY
 
-echo "PASS: test-install.sh (24 scenarios)"
+echo "PASS: test-install.sh (25 scenarios)"

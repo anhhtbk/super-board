@@ -52,7 +52,7 @@ def covered(script, form, pool):
         target = f".claude/bin/{script}" if f is None else f"{f} .claude/bin/{script}"
         if f"Bash({target}:*)" in pool:
             return True
-    return f"Bash(SUPER_QA_CONFIG=* .claude/bin/{script} *)" in pool  # called with its claim in front
+    return f"Bash(SUPER_QA_CONFIG=* .claude/bin/{script} *)" in rules  # called with its claim in front
 
 
 for path in CALLERS:
