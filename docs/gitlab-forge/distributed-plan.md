@@ -48,7 +48,11 @@ atomic journal, supervisor, assert, release, lost-ACK reconciliation, JSON log, 
 - [ ] No caller can name a ref; no path in the module can touch a ref outside `refs/heads/sb-lock/v1/`
 
 ### D2 · Run loop
-Blocked by: D0, D1.
+Blocked by: D0, D1. Built in two steps. D2a: ownership in the forge CLI (claim, yield, checkpoint, enforcement, decisions 6, 7, 12
+to 14, 16, 17, 19, 20). D2b, after it: planner, wave claim, workflow, stop, sweep, stranded, resume, backend refusal (T02, T04, T10,
+T11, T16 and decisions 9, 15).
+Every outgoing write is asserted where it is sent, not only once per verb. The owner process of a claim is the Claude session, found
+among the ancestors of the claiming command; when it cannot be found, nothing is claimed.
 Ownership enforcement in `call()`, wave claim (fills the slots, skips BUSY, re-reads after acquire, assigns last),
 checkpoint, yield, resume, sweep under the card's own lock, planner snapshot, workflow, local-only stop, backend refusal.
 - [ ] T02, T03, T04, T10, T11, T16 pass
