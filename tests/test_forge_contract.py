@@ -42,7 +42,10 @@ class GitHubWorld:
                 'totalCount': 1, 'pageInfo': {'hasNextPage': False, 'endCursor': None}, 'nodes': [{
                     'id': 'item5', 'fieldValueByName': {'name': 'Ready'}, 'content': {
                         '__typename': 'Issue', 'number': 5, 'title': 'Export', 'url': 'https://github.com/acme/app/issues/5',
-                        'repository': {'nameWithOwner': 'acme/app'}, 'labels': {'nodes': [{'name': 'bug'}]}}}]}}}}}]},
+                        'repository': {'nameWithOwner': 'acme/app'}, 'labels': {'nodes': [{'name': 'bug'}]},
+                        'assignees': {'nodes': [{'login': 'ann'}]}}}]}}}}}]},
+            {'match': ['project item-list'], 'out': {'items': [{'id': 'item5', 'status': 'Ready', 'title': 'Export', 'labels': ['bug'], 'assignees': ['ann'],
+                                                               'content': {'type': 'Issue', 'number': 5, 'title': 'Export'}}], 'totalCount': 1}},
             {'match': ['states:[OPEN,CLOSED]'], 'out': [{'data': {'repository': {'issues': {
                 'totalCount': 2, 'pageInfo': {'hasNextPage': False, 'endCursor': None},
                 'nodes': [{'number': 5, 'state': 'OPEN', 'body': 'five'}, {'number': 4, 'state': 'CLOSED', 'body': 'four'}]}}}}]},
@@ -155,7 +158,7 @@ class GitLabWorld:
 
     def board(self):
         self.healthy(labels=['bug', 'status::ready', 'status::backlog'], issues=[
-            gitlab.issue(5, 'Export', description='five', labels=['bug', 'status::ready'], notes=[gitlab.note(1, 'blocked-by: 4')]),
+            gitlab.issue(5, 'Export', description='five', labels=['bug', 'status::ready'], assignees=['ann'], notes=[gitlab.note(1, 'blocked-by: 4')]),
             gitlab.issue(4, description='four', state='closed')], changes=[gitlab.change(12, 'Add export')])
 
     def change(self, **more):
@@ -230,6 +233,9 @@ class Reads:
         self.world.board()
         self.assertEqual(self.data('card', 'list', '--fields', 'number,title,labels,status,type,id'), [
             {'number': 5, 'title': 'Export', 'labels': [{'name': 'bug'}], 'status': 'Ready', 'type': 'Issue', 'id': self.world.card_id}])
+        for read in ((), ('--item-list',)):
+            with self.subTest(read=read):
+                self.assertEqual(self.data('card', 'list', *read, '--fields', 'assignees'), [{'assignees': [{'login': 'ann'}]}])
         self.assertEqual(self.data('board', 'inspect', '--columns'), {'columns': ['Backlog', 'Ready'], 'ids': self.world.column_ids})
 
     def test_issues(self):

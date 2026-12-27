@@ -58,7 +58,8 @@ the person runs `gh auth refresh -s project,read:project,repo`. A lane agent nev
 
 A claim is an assignee on the issue. An issue takes up to 10 assignees and adding one never fails
 because another is there, so adding alone is not a lock. `issue claim` reads the list back, and on
-anyone else's name it takes its own off again and exits 11.
+anyone else's name it takes its own off again and exits 11. The planner leaves a card with an
+assignee alone, a person or the bot, in every column.
 
 ## Pull requests
 
