@@ -86,7 +86,7 @@ class OwnerCase(BoardCase):
         super().setUp()
         self.server.more = {'two-token': 'robot2', 'bot-token': 'robot'}
         self.settings = {'forge': 'gitlab', 'gitlab': {'url': self.server.url, 'project': PROJECT}, 'notifications': {'bot_identity': 'someone-else'},
-                         'max_workers': 2, 'distributed': {'enabled': True, 'protocol': 1, 'bots': ['robot', 'robot2']}}
+                         'max_workers': 2, 'verify_commands': ['python3 --version'], 'distributed': {'enabled': True, 'protocol': 1, 'bots': ['robot', 'robot2']}}
         self.has(issue(101, 'Export', labels=['status::ready'], description=FREE), issue(102, 'Other', labels=['status::qa'], description=FREE))
         self.a = Machine(self, 'a', self.root, self.home, 'bot-token', 'robot')
 

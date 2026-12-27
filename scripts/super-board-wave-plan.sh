@@ -71,6 +71,13 @@
 #     "refreshApproval": [ {"number":52,"title":"…","why":"PR head changed after review"} ],
 #     "flag":  [ {"number":82,"title":"…","why":"…"} ],
 #     "stranded": [ {"number":44,"title":"…"} ] }
+#
+# SHARED BOARD (distributed.enabled). The locks of all machines are read once. A
+# locked card is in none of the lists above, whatever its assignee says, and is
+# reported instead:
+#     "locked": [ {"number":45,"title":"…","status":"Building","state":"BUSY","stale":false} ]
+# `cards` is then not cut to max_workers: super-board-wave-claim.py stops when this
+# machine is full, after it has passed over what others hold.
 set -euo pipefail
 
 CONFIG=""; ITEMS_FILE=""; DEPS_FILE=""
@@ -97,6 +104,11 @@ forge run check
 VARIANT=$(echo "$CONFIG_JSON" | jq -r '.variant // ""')
 # 0 or absent = unlimited. A wave is sized by the dependency graph, not a knob.
 MAX_WORKERS=$(echo "$CONFIG_JSON" | jq -r '.max_workers // 0')
+LOCKS=null
+if [ "$(echo "$CONFIG_JSON" | jq -r '.distributed.enabled // false')" = true ]; then
+  MAX_WORKERS=0
+  LOCKS=$(forge lock list)
+fi
 
 if [ -n "$ITEMS_FILE" ]; then
   ITEMS=$(cat "$ITEMS_FILE")
@@ -133,7 +145,7 @@ fi
 # auto-merges into one base branch race. That guard now lives where the race
 # actually is — the merge step takes a lock inside the wave workflow and the
 # freshness gate re-verifies under it — so reviews may run in parallel here.
-echo "$ITEMS" | jq --argjson cols "$COLUMNS" --argjson cap "$MAX_WORKERS" --argjson deps "$DEPS" '
+echo "$ITEMS" | jq --argjson cols "$COLUMNS" --argjson cap "$MAX_WORKERS" --argjson deps "$DEPS" --argjson locks "$LOCKS" '
   def dep($n): $deps[($n | tostring)];
   # gh project item-list puts label names on the item (`labels`); some shapes put
   # them on the content, as strings or {name}. Lower-cased, names only.
@@ -146,10 +158,12 @@ echo "$ITEMS" | jq --argjson cols "$COLUMNS" --argjson cap "$MAX_WORKERS" --argj
     else "build" end;
   # Unknown to the graph (closed, or beyond the fetch limit) is not "free".
   def free($n): (dep($n) | if . == null then false else .runnable end);
+  def lock_of($n): first(($locks // [])[] | select(.name == "issue-\($n)")) // null;
 
   [ .items[]
     | select(.content.type == "Issue")
     | select((.content.assignees // []) | length == 0)
+    | select(lock_of(.content.number) == null)
     | labels_of as $l
     | { number: .content.number, status: .status, title: .content.title,
         lane: lane_of(.status; $l), labels: $l } ] as $all
@@ -195,4 +209,8 @@ echo "$ITEMS" | jq --argjson cols "$COLUMNS" --argjson cap "$MAX_WORKERS" --argj
                | { number, title, why: (dep(.number) | .why) } ],
 
       # Building with no claim between waves = no live worker. Back to Ready.
-      stranded: [ $all[] | select(.status == "Building") | { number, title } ] }'
+      stranded: [ $all[] | select(.status == "Building") | { number, title } ] }
+  + if $locks == null then {} else
+      # Somebody holds these, alive or not. Nobody else moves, claims or cleans them.
+      { locked: [ .items[] | select(.content.type == "Issue") | lock_of(.content.number) as $lock | select($lock != null)
+                  | { number: .content.number, title: .content.title, status, state: $lock.state, stale: $lock.stale } ] } end'
