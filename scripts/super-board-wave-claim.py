@@ -198,17 +198,20 @@ class Wave:
         row['worktrees'] = [tree['path'] for tree in trees if Path(tree['path']).exists()]
         return row
 
-    def save_work(self, number, trees, config, over):
-        """Every commit of the card is on the remote, or on another branch, before its folders go."""
+    def committed(self, trees):
+        """Every change in these folders is in a commit that some branch has."""
         for tree in trees:
             if forge.git('status', '--porcelain', cwd=tree['path']) or not forge.git('rev-parse', 'HEAD', cwd=tree['path']):
                 raise forge.ForgeError(forge.REFUSED, f'{tree["path"]} has work that is not committed')
+            if not tree['branch'] and not forge.git('for-each-ref', '--count=1', '--contains', tree['head']):
+                raise forge.ForgeError(forge.REFUSED, f'{tree["path"]} has commits that are on no branch')
+
+    def save_work(self, number, trees, config, over):
+        """Every commit of the card is on the remote, or on another branch, before its folders go."""
+        self.committed(trees)
         there = {} if over else self.branches(number)
         for tree in trees:
-            if not tree['branch']:
-                if not forge.git('for-each-ref', '--count=1', '--contains', tree['head']):
-                    raise forge.ForgeError(forge.REFUSED, f'{tree["path"]} has commits that are on no branch')
-            elif not over and there.get(tree['branch']) != tree['head'] and forge.git('rev-list', '--count', tree['head'], '--not', '--remotes=origin') != '0':
+            if tree['branch'] and not over and there.get(tree['branch']) != tree['head'] and forge.git('rev-list', '--count', tree['head'], '--not', '--remotes=origin') != '0':
                 forge.call('change', 'push', '--worktree', tree['path'], '--config', config)
 
     def worktrees(self, number):
@@ -262,6 +265,7 @@ class Wave:
                 self.person(number, f'#{number} was left at {short(saved["sha"])} and is now at {short(sha)}: a person has to look at what came in between')
         if branch:
             self.fetch(number, branch, sha)
+        self.clear(number, accepted == (sha or 'none'))
         if accepted == (sha or 'none'):
             try:
                 forge.call('claim', 'checkpoint', '--next', 'go on: a person has looked at this commit', '--config', claim['config'])
@@ -270,6 +274,20 @@ class Wave:
                     raise
                 self.person(number, str(problem))
         return branch and {'branch': branch, 'sha': sha, 'change': change and change['number'], 'tests': saved.get('tests', ''), 'next': saved.get('next', '')}
+
+    def clear(self, number, seen):
+        """Make room for the lane: an earlier claim may have left folders and commits in this clone."""
+        trees = self.worktrees(number)
+        try:
+            self.committed(trees)
+        except forge.ForgeError as problem:
+            self.person(number, str(problem))
+        mine = forge.git('for-each-ref', '--format=%(refname:short)', f'refs/heads/issue-{number}-*', f'refs/heads/loop/issue-{number}').split()
+        alone = [name for name in mine if forge.git('rev-list', '--count', name, '--not', '--remotes=origin') != '0']
+        if alone and not seen:
+            self.person(number, f'this clone has commits of {", ".join(alone)} that nobody pushed')
+        for tree in trees:
+            forge.git('worktree', 'remove', tree['path'])
 
     def branches(self, number):
         """{branch: SHA} of an issue's branches on the remote."""

@@ -204,6 +204,23 @@ class Continue(WaveCase):
         self.assertEqual((wave['cards'], len(wave['person']), self.locked()), ([], 1, {}))
         self.assertIn('issue-101-again', wave['person'][0]['reason'])
 
+    def test_what_only_this_clone_has_is_for_a_person(self):
+        self.git('fetch', '-q', self.bare, 'issue-101-export', cwd=self.b.root)
+        self.git('worktree', 'add', '-q', '-b', 'issue-101-export', self.b.root / '.claude/worktrees/issue-101-qa', self.head(), cwd=self.b.root)
+        tree = self.b.root / '.claude/worktrees/issue-101-qa'
+        (tree / 'new.txt').write_text('half done')
+        wave = self.claimed(self.b, (101, 'QA'))
+        self.assertEqual((wave['cards'], len(wave['person']), self.locked(), tree.exists()), ([], 1, {}, True))
+        self.assertIn('not committed', wave['person'][0]['reason'])
+        (tree / 'new.txt').unlink()
+        self.git('commit', '-q', '--allow-empty', '-m', 'never pushed', cwd=tree)
+        wave = self.claimed(self.b, (101, 'QA'))
+        self.assertEqual((wave['cards'], len(wave['person']), self.locked(), tree.exists()), ([], 1, {}, True))
+        self.assertIn('issue-101-export', wave['person'][0]['reason'])
+        self.git('reset', '-q', '--hard', 'HEAD~1', cwd=tree)
+        self.assertEqual(len(self.claimed(self.b, (101, 'QA'))['cards']), 1)
+        self.assertFalse(tree.exists(), 'a clean leftover makes room for the lane')
+
 
 class Finish(WaveCase):
     """The end of a card on this machine: the next one, here or elsewhere, finds everything on the remote."""

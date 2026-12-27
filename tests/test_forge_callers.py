@@ -37,6 +37,7 @@ ALLOWED = {
     'scripts/super-board-gh-guard.sh': 'inside the GitHub path',
     'scripts/super-board-throttle.sh': 'inside the GitHub path',
     'scripts/super-board-setup.py': 'installs and checks the CLIs; the old-board migration is GitHub only',
+    'scripts/super-board-wave-claim.py': 'pushes with change push, and names git and glab to wait for them',
     'install.sh': 'names the files it copies',
     'get.sh': 'says which CLIs are there',
     'skills/super-board/references/onboard.md': 'describes signing in to one forge',
