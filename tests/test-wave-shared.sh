@@ -86,12 +86,20 @@ const lost = { status: 'lock-lost', column: 'Building', detail: 'the lock is not
   on.prompts['review:#1'].includes('a'.repeat(40)) && fail('the commit is only true for the first lane')
   ;/started this card/.test(prompts['build:#1']) && fail('nothing to go on with, and the Builder is told so')
 
-  // 8. Half a claim is a caller's mistake; no claims at all is the wave there always was.
+  // 8. The target branch is being merged into: the card waits in Review, no failure, no halt.
+  const busy = await run([card(1, 'Review'), card(2)], { 'review:#1': { status: 'merge-busy', column: 'Review', detail: 'main is locked by claim c9' } })
+  eq([busy.out.halted, busy.out.cards.map((c) => [c.finalStatus, c.lock.lock])], [false, [['merge-busy', 'released'], ['advanced', 'released']]], 'a busy target ends one card')
+  busy.labels.includes('finish:#1') || fail('a card that waits for its merge must be handed over')
+  busy.schemas['review:#1'].includes('"merge-busy"') || fail('the Reviewer cannot say merge-busy')
+  ;/exit 4[^\n]*status=merge-busy/.test(busy.prompts['review:#1']) || fail('the Reviewer is not told what exit 4 of the gate means')
+  ;/merge-busy/.test(busy.prompts['build:#2'] + busy.prompts['qa:#2']) && fail('only the Reviewer merges')
+
+  // 9. Half a claim is a caller's mistake; no claims at all is the wave there always was.
   await run([card(1), plain(2)]).then(() => fail('a card without a claim ran beside one with'), (e) => /claim/.test(e.message) || fail(e.message))
   const off = await run([plain(1), plain(2)])
   eq(off.labels, ['preflight:#1,#2', 'classify:#1', 'build:#1', 'qa:#1', 'review:#1', 'classify:#2', 'build:#2', 'qa:#2', 'review:#2'], 'agents without a shared board')
-  ;/claim stage|claim checkpoint|lock-lost|SUPER_QA_CONFIG|wave-claim/.test(JSON.stringify([off.prompts, off.schemas, off.out])) && fail('a board of one machine is told about locks')
+  ;/claim stage|claim checkpoint|lock-lost|merge-busy|SUPER_QA_CONFIG|wave-claim/.test(JSON.stringify([off.prompts, off.schemas, off.out])) && fail('a board of one machine is told about locks')
   'lock' in off.out.cards[0] && fail('a board of one machine has no locks to report')
-  console.log('PASS: wave on a shared board (8 scenarios)')
+  console.log('PASS: wave on a shared board (9 scenarios)')
 })().catch((e) => { console.error(e); process.exit(1) })
 JS

@@ -1396,6 +1396,10 @@ until then. If your host ends a command sooner, run the gate in the background, 
         issue = self.owner.issue_of(change['source_branch']) if change['source_project_id'] == change['project_id'] else None
         return issue if issue in self.ties(change)['issues'] else None
 
+    def read_aim(self, number):
+        change = self.one(f'{self.path()}/merge_requests/{number}')
+        return {name: change[name] for name in ('target_branch', 'sha')}
+
     def with_files(self, changes):
         """Add the file list and line counts, which only GraphQL has."""
         stats = {}

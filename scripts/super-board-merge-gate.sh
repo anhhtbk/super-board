@@ -38,6 +38,14 @@
 # machine. `mkdir` is atomic on every POSIX filesystem, so the lock is visible to
 # anything that can see the repo.
 #
+# ON A BOARD THAT SEVERAL MACHINES SHARE (GitLab, distributed.enabled: true)
+#
+# A directory is only seen by one machine, so there the mutex is a lock of the
+# target branch in the remote (`claim merge`), taken while the claim of the card
+# is held; --config is that claim's config. Age never frees it: --stale-after has
+# no effect. It is given back after every known outcome, and kept when nobody can
+# tell whether the change was merged. A dry run takes no lock.
+#
 # CONFIG
 #
 #   verify_commands: ["cd server && npm run typecheck", "cd server && npm test"]
@@ -71,7 +79,8 @@
 #   0  merged
 #   2  verification failed — branch needs a rebase pass, NOT a Blocked card
 #   3  PR is closed without a merge; no merge attempted
-#   4  could not take the lock within the timeout
+#   4  could not take the lock within the timeout. On a shared board also: the
+#      base moved while this gate verified. The card stays in Review
 #   5  the base could not be merged in (real conflict) — needs a rebase pass
 #   6  the PR head is not the commit that was reviewed — review evidence is void,
 #      the card goes back to Review (not Blocked, not a rebase pass)
@@ -87,12 +96,14 @@
 #      On GitLab also: the login may not merge into the base, or the project
 #      forbids squashing. The line it prints says which.
 #   10 GitLab only: GitLab does not merge this change, and waiting will not help —
+#      on a shared board another target than the board's base or no right to lock,
 #      a draft, an open thread, a required pipeline that is red, missing or still
 #      running after 30 minutes. Stdout has `forge-refused: <reason> — <what>`; the
 #      card → Blocked with that line, and the board goes on.
 #   64, 66  called wrongly; unusable config or login
 #   79 required GitHub evidence unavailable: local run halt; preserve card and
 #      approval state, stop dispatch, and explicitly restart after diagnosis.
+#      With a `state` (LOST, UNKNOWN) in the JSON on stdout, only this card stops.
 #   8  🙋 needs you — the PR has migrations for a database the robot may not
 #      touch (merge_policy → migrations.allowed_envs), an allowed migrate command
 #      failed, or a human-only step is declared (`needs-you:` line in the PR body,
@@ -171,6 +182,8 @@ if [ "${#VERIFY[@]}" -eq 0 ]; then
   exit 9
 fi
 forge run check
+# Several machines share this board: the mutex is the lock of the target branch on GitLab.
+SHARED=$(echo "$CONFIG_JSON" | jq -r '(.forge == "gitlab") and ((try .distributed.enabled catch false) == true)')
 
 LOCK_DIR="${REPO_PATH}/.claude/super-board/inflight/merge.lock"
 mkdir -p "$(dirname "$LOCK_DIR")"
@@ -193,6 +206,8 @@ refused() { # <reason> → the exit code of the table above
     threads) what="a review thread is open, and the project wants every one resolved" ;;
     pipeline) what="the project requires a green pipeline; this one failed, was canceled or skipped, or there is none" ;;
     pipeline_running) what="the project requires a green pipeline, and it is still running" ;;
+    target) what="it does not go into ${BASE}, the branch this board merges into" ;;
+    lock_denied) what="the remote refused the merge lock of ${BASE}; the bot must be able to push sb-lock/** branches" ;;
     *) what="GitLab does not merge it" ;;
   esac
   echo "forge-refused: $1 — $what"
@@ -245,7 +260,53 @@ acquire() {
 }
 release() { rm -rf "$LOCK_DIR"; }
 
-acquire || { say "could not take the merge lock within ${LOCK_TIMEOUT}s"; exit 4; }
+# On a shared board the lock is never taken over, whatever its age: only a person
+# can know that the other machine has stopped. MERGING is true while a merge may
+# be under way; the lock then stays, so that nobody merges on top of a guess.
+HELD=false; MERGING=false
+acquire_shared() {
+  local head answer state rc waited=0
+  head=$(forge change get "$PR" --fields headRefOid) || exit $?
+  head=$(echo "$head" | jq -r .headRefOid)
+  case "$head" in "$EXPECT_HEAD"*) : ;; *) return 0 ;; esac  # the head guard below says so
+  while :; do
+    rc=0; answer=$(forge claim merge "$PR" --head "$head" --owner $$) || rc=$?
+    [ "$rc" -ne 0 ] || { HELD=true; return 0; }
+    state=$(echo "$answer" | jq -r '.state // empty')
+    if [ "$rc" -eq 11 ]; then
+      if [ "$waited" -ge "$LOCK_TIMEOUT" ] || [ "$(echo "$answer" | jq -r '.stale // false')" = true ]; then
+        echo "$answer"
+        say "another merge into ${BASE} holds the lock (waited ${waited}s). Nothing was merged; the card stays in Review$(
+          echo "$answer" | jq -r 'if .stale then ". The lock is stale: worker \(.claim.worker_id), claim \(.claim.claim_id) stopped renewing it" else "" end')"
+        exit 4
+      fi
+      [ $(( waited % 300 )) -ne 0 ] || say "waiting for the merge lock of ${BASE} (${waited}s of at most ${LOCK_TIMEOUT}s)"
+      sleep 30; waited=$(( waited + 30 )); continue
+    fi
+    if [ "$rc" -eq 69 ]; then
+      [ "$(echo "$answer" | jq -r '.reason // empty')" != head_moved ] || return 0
+      [ "$state" = DENIED ] && refused lock_denied
+      refused "$(echo "$answer" | jq -r '.cause // .reason // "refused"')"
+    fi
+    # Nobody knows whether the lock arrived. No merge was sent under it, so it can go.
+    [ "$state" != UNKNOWN ] || [[ "$(echo "$answer" | jq -r '.name // empty')" != merge-* ]] || { HELD=true; release; }
+    echo "$answer"; exit "$rc"
+  done
+}
+if [ "$SHARED" = true ]; then
+  release() {
+    [ "$HELD" = true ] || return 0
+    if [ "$MERGING" = true ]; then
+      say "the merge lock of ${BASE} is kept: nobody knows whether PR #${PR} was merged. A person has to look"
+      return 0
+    fi
+    HELD=false
+    forge claim merge-end >/dev/null || say "the merge lock of ${BASE} is not given back; see the line above"
+  }
+  [ "$DRY" -eq 1 ] || acquire_shared
+else
+  acquire || { say "could not take the merge lock within ${LOCK_TIMEOUT}s"; exit 4; }
+fi
 trap release EXIT
 
 say "lock taken; verifying against ${BASE} as it is now"
@@ -409,10 +470,30 @@ if [ "$DRY" -eq 1 ]; then
   exit 0
 fi
 
+# The lock keeps out the other gates, not a person at the web button.
+if [ "$SHARED" = true ]; then
+  TIP=$(git -C "$REPO_PATH" ls-remote origin "refs/heads/${BASE}" | cut -f1) || TIP=""
+  if [ -z "$TIP" ] || ! git -C "$SCRATCH" merge-base --is-ancestor "$TIP" HEAD 2>/dev/null; then
+    say "${BASE} moved during the verification, or cannot be read: what was verified is not what would be merged"
+    say "nothing was merged; the card stays in Review and the next wave verifies it again"
+    exit 4
+  fi
+  forge run check
+  MERGING=true
+fi
+
 # The forge refuses if anything was pushed after HEAD_SHA, including during the
 # verification run above; a lost response is checked there, never merged again.
 RC=0
 ANSWER=$(forge change merge "$PR" --sha "$HEAD_SHA" ${SUBJECT:+--subject "$SUBJECT"} ${MSG_FILE:+--body-file "$MSG_FILE"}) || RC=$?
+if [ "$SHARED" = true ]; then
+  case "$RC" in
+    0|64|66|69) MERGING=false ;;  # merged, refused, or never sent
+    *) # A lock says no before the merge is sent; "sent" is false when nothing at all was.
+      if echo "$ANSWER" | jq -e '.state or .sent == false' >/dev/null 2>&1; then MERGING=false; fi
+      [ -z "$ANSWER" ] || echo "$ANSWER" ;;
+  esac
+fi
 if [ "$RC" -eq 0 ]; then
   say "merged ${HEAD_SHA}"
   # Post-merge tidy-up: drop worktrees and local branches the merge just made

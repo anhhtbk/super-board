@@ -106,7 +106,10 @@ class Wave:
         self.run(f'git worktree remove {tree}')
         if kind == 'review':
             change = self.case.change_of(number)
+            # What the merge gate does; its owner is the session here, as no gate process runs.
+            self.run(f'{FORGE} claim merge {change["iid"]} --head {change["sha"]} --owner {self.machine.session.process.pid} {given}')
             self.run(f'{FORGE} change merge {change["iid"]} --sha {change["sha"]} {given}')
+            self.run(f'{FORGE} claim merge-end {given}')
             self.run(f'{FORGE} issue close {number} {given}')
         self.run(f'{FORGE} card move {number} {AFTER[kind]} {given}')
         return {'status': 'advanced', 'column': AFTER[kind], 'detail': 'ok'}

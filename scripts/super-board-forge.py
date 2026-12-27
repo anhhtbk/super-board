@@ -78,6 +78,10 @@ Verbs
                               --column <c>, where the plan saw it, and --head <sha> of its change. 11 when somebody has
                               it or it is not as planned. Prints the config a lane works with, and its change
   claim stage <stage>         which lane works now: build, qa, review or merge. --config is the claim's, as for the next one
+  claim merge <n> --head <s>  lock the target branch of this change, for the merge gate only. --owner <pid>: the gate, which
+                              has to live as long as the lock. 11 with {"state":"BUSY"} when another merge into it runs
+  claim merge-end             that merge is settled: give the lock of the target back. Not when nobody knows whether it
+                              was merged. Safe to repeat
   claim yield                 hand the card over: checkpoint as above, move it to --column <c>, take the bot off, look that all
                               of it is so, then give the lock back. 79 and the lock is kept when something is in doubt
   claim release               take the bot off the issue and give its lock back; safe to repeat
@@ -443,6 +447,8 @@ VERBS = {
     'claim take': (None, False, [NUMBER, (('--run',), {'required': True, 'type': run_id}), (('--stage',), {'required': True, 'choices': STAGES}), (('--column',), {'required': True}), (('--head',), {'type': full_sha})]),
     'claim stage': (None, False, [(('stage',), {'choices': STAGES})]),
     'claim checkpoint': (None, False, STEP),
+    'claim merge': (None, False, [NUMBER, (('--head',), {'required': True, 'type': full_sha}), (('--owner',), {'required': True, 'type': positive})]),
+    'claim merge-end': (None, False, []),
     'claim yield': (None, False, [(('--column',), {'required': True}), *STEP]),
     'claim release': (None, False, []),
     'auth status': (None, True, []),
@@ -468,7 +474,7 @@ WRITES = {
     **dict.fromkeys(('issue create', 'label ensure'), 'new'),
     **dict.fromkeys(('card add', 'card move', 'issue edit', 'issue comment', 'issue label', 'issue claim', 'issue release', 'issue close'), 'issue'),
     **dict.fromkeys(('change ready', 'change body', 'change comment', 'change note', 'change resolve', 'change merge'), 'change'),
-    **dict.fromkeys(('claim take', 'claim stage', 'claim checkpoint', 'claim yield', 'claim release'), 'claim'),
+    **dict.fromkeys(('claim take', 'claim stage', 'claim checkpoint', 'claim merge', 'claim merge-end', 'claim yield', 'claim release'), 'claim'),
     **dict.fromkeys(('change create', 'change push', 'change prune'), 'branch'),
 }
 
