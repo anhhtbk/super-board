@@ -55,7 +55,7 @@ class Machine:
         lock.make_worker(forge, self.identity, bot=bot)
         case.git('config', 'user.name', bot, cwd=root)
         case.git('config', 'user.email', f'{bot}@example.com', cwd=root)
-        self.board = case.config('lab', root, **case.settings)
+        self.board = case.config(f'lab-{name}', root, **case.settings)  # the slug is each machine's own
         self.session = Session(self.env, root, case.temp)
         case.addCleanup(self.stop)
 

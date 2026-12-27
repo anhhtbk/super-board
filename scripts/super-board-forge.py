@@ -348,7 +348,7 @@ def run_id(text):
     return text
 
 
-STAGES = ('build', 'qa', 'review')
+STAGES = ('build', 'qa', 'review', 'merge')
 NUMBER = (('number',), {'type': positive})
 BOT = (('--bot',), {})
 LIMIT = (('--limit',), {'type': positive, 'default': 100})

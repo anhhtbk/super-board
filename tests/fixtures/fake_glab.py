@@ -12,12 +12,13 @@ me that lasts, when it is not given), users {name: {id, bot, level, admin, servi
 {match, writes, times, after, set, down | status, headers, body, stderr}: match is text in
 "METHOD path data", writes takes only writes, times how many calls it takes (absent: all).
 after: GitLab does the call first, then the fault strikes. set: what another agent does to
-an issue or change at that moment, {issue: number, field: value}; alone, the call is still answered."""
+an issue or change at that moment, {issue: number, field: value}; run: a command it runs then. Alone, the call is still answered."""
 from datetime import date, timedelta
 import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 from urllib.parse import parse_qsl, unquote
 
@@ -586,6 +587,8 @@ def strike(fault, state):
     if 'set' in fault:
         kind = 'issue' if 'issue' in fault['set'] else 'change'
         item(state[f'{kind}s'], fault['set'][kind]).update({name: value for name, value in fault['set'].items() if name != kind})
+    if 'run' in fault:
+        subprocess.run(fault['run'], check=True)
     if fault.get('down'):
         return None
     if 'status' in fault:

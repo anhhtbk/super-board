@@ -56,7 +56,8 @@ class Git:
 
     def send(self, *args, cwd=None):
         """Push once: None when it went through, else what git said when that is unclear."""
-        result = self.run(*args, cwd=cwd)
+        with self.board.sending():
+            result = self.run(*args, cwd=cwd)
         said = (result.stderr.strip() or result.stdout.strip() or f'git exited {result.returncode}')
         if result.returncode == 0:
             return None

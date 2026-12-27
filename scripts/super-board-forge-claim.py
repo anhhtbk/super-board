@@ -71,12 +71,32 @@ class Owner:
         what = self.forge.WRITES[verb]
         if what and what != 'operator' and self.board.config_file is None:
             self.refuse(f'{verb} needs --config with the config of a claim; several machines share this board, so none is picked for you. Nothing was sent')
-        yield
+        if what in (None, 'claim'):
+            yield
+            return
+        claim = self.claim()
+        with self.locks.owned(claim['handle']):
+            pass  # a verb that finds nothing to write tells its lane too that the claim is over
+        with self.using(claim['handle']):
+            yield
+
+    def claim(self):
+        """The claim of the config this command was given, or None. It has to be the one its lock was taken for."""
+        claim = self.board.config.get('claim')
+        if claim is None:
+            return None
+        try:
+            taken = self.locks.open(claim['handle'])[1]['claim']
+            if any(claim[name] != taken[name] for name in ('iid', 'claim_id', 'run_id')):
+                raise KeyError('it names another claim than its lock')
+        except (KeyError, TypeError) as error:
+            self.refuse(f'the claim in {self.board.config_file} is not usable: {error}. Nothing was sent')
+        return claim
 
     @contextmanager
     def using(self, handle):
         """Check this lock around every single write of the block."""
-        before, self.board.sending = self.board.sending, lambda: self.locks.owned(handle)
+        before, self.board.sending = self.board.sending, lambda: self.locks.owned(handle)  # each write anew
         try:
             yield
         finally:

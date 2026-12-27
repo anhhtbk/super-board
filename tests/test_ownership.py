@@ -2,13 +2,16 @@
 """Who may write to GitLab when several machines share a board: the claim verbs, and the check in
 front of every write. A real remote, real git over HTTP, the fake GitLab, two bots with a token each.
 The lock itself is tested in test_lock_core.py, its supervisor in test_lock_supervisor.py."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
+import shlex
 import sys
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'fixtures'))
-from owner_case import FREE, PREFIX, OwnerCase, change, forge, issue, new_id  # noqa: E402
+from owner_case import FORGE, FREE, PREFIX, OwnerCase, change, forge, issue, new_id  # noqa: E402
 
 
 class VerbTable(unittest.TestCase):
@@ -122,6 +125,92 @@ class Taking(OwnerCase):
         self.fault({'match': 'issueSetAssignees', 'times': 1, 'after': True, 'down': True})
         self.assertExit(0, self.take())
         self.assertEqual((self.issue()['assignees'], list(self.refs())), (['robot'], [PREFIX + 'issue-101']))
+
+    def test_without_a_session_nothing_is_claimed(self):
+        """A command nobody waits for has no Claude session above it, so nobody would renew for it."""
+        log = self.temp / 'orphan.log'
+        command = shlex.join(map(str, (sys.executable, FORGE, 'claim', 'take', '101', '--run', new_id(), '--stage', 'build', '--column', 'Ready', '--config', self.a.board)))
+        self.run_cmd('/bin/sh', '-c', f'(sleep 0.3; {command} > {shlex.quote(str(log))} 2>&1; echo "exit $?" >> {shlex.quote(str(log))}) > /dev/null 2>&1 &', cwd=self.root, env=self.a.env)
+        for _ in range(100):
+            if log.exists() and 'exit' in log.read_text():
+                break
+            time.sleep(0.1)
+        self.assertIn('exit 66', log.read_text())
+        self.assertEqual((self.written(), self.changed()), ([], []))
+
+    def test_of_two_machines_one_gets_the_card(self):
+        """T03: both planned the same card and claim it at the same moment."""
+        b = self.second()
+        with ThreadPoolExecutor() as pool:
+            results = list(pool.map(lambda machine: self.take(machine=machine), (self.a, b)))
+        self.assertEqual(sorted(result.returncode for result in results), [0, 11], [result.stderr for result in results])
+        winner = (self.a, b)[[result.returncode for result in results].index(0)]
+        self.assertEqual(self.issue()['assignees'], [winner.bot])
+        self.assertEqual([body['names'] for what, body in self.written() if what == 'ASSIGN'], [[winner.bot]], 'the loser wrote nothing')
+        self.assertEqual(list(self.refs()), [PREFIX + 'issue-101'])
+        # Later on it is the lock that keeps the card, whatever the assignee says.
+        self.update(101, assignees=[])
+        loser = b if winner is self.a else self.a
+        self.assertExit(11, self.take(machine=loser))
+
+
+class Holding(OwnerCase):
+    """Machine A has claimed #101, whose change is !5."""
+
+    def setUp(self):
+        super().setUp()
+        self.has(issue(101, 'Export', labels=['status::ready'], description=FREE), issue(102, 'Other', labels=['status::qa'], description=FREE),
+                 changes=[change(5, 'Draft: Export', source_branch='issue-101-export', sha='a' * 40, description='Closes #101', draft=True),
+                          change(6, 'Other', source_branch='issue-102-other', sha='b' * 40, description='Closes #102')])
+        self.claimed = self.a.data('claim', 'take', '101', '--run', new_id(), '--stage', 'build', '--column', 'Ready')['config']
+        self.git('checkout', '-q', '-b', 'issue-101-export', cwd=self.root)
+        self.git('commit', '-q', '--allow-empty', '-m', 'one', cwd=self.root)
+        (self.root / 'b.md').write_text('Closes #101\n')
+        self.calls()
+
+    def test_the_holder_writes_to_its_issue_its_branch_and_its_change(self):
+        for verb in ('card move 101 Building', 'issue comment 101 --body x', 'issue label 101 --add bug', 'change push', 'change body 5 --body-file b.md',
+                     'change comment 5 --body x', 'change ready 5', 'issue create --title New --body-file b.md'):
+            with self.subTest(verb):
+                self.assertExit(0, self.a.forge(*verb.split(), config=self.claimed))
+                self.assertTrue(self.written() or verb == 'change push', verb)
+        self.assertEqual(self.refs()['refs/heads/issue-101-export'], self.git('rev-parse', 'HEAD', cwd=self.root))
+
+    def test_a_claim_that_no_longer_holds_writes_nothing(self):
+        """Every write of every verb, for each way in which a claim can be over or never was one."""
+        config = json.loads(Path(self.claimed).read_text())
+        def named(name, **claim):
+            path = self.temp / f'{name}.json'
+            path.write_text(json.dumps({**config, 'claim': {**config['claim'], **claim}}))
+            return path
+        theirs = self.second().data('claim', 'take', '102', '--run', new_id(), '--stage', 'qa', '--column', 'QA')['config']
+        cases = {'of another issue': (named('issue', iid=102), 66), 'of another run': (named('run', run_id=new_id()), 66), 'of the other machine': (theirs, 66),
+                 'without a lock': (named('none', handle=None), 66), 'with the lock lost': (self.claimed, 79)}
+        for name, (path, code) in cases.items():
+            if code == 79:
+                self.lose()
+            self.calls(), self.server_log.unlink()
+            self.assertEqual(self.refused(path, code), [], name)
+            self.server_log.touch()
+        self.assertFalse(self.a.halt.exists(), 'one lost card does not stop the run')
+
+    def refused(self, config, code):
+        """The verbs that did something else than stop with this code before anything was sent."""
+        wrong = []
+        for verb, args in WRITES.items():
+            result = self.a.forge(*verb.split(), *args, config=config)
+            if (result.returncode, self.written(), self.changed()) != (code, [], []):
+                wrong.append((verb, result.returncode, result.stderr[-200:]))
+        return wrong
+
+    def test_a_lock_lost_between_two_writes_stops_the_second(self):
+        """Somebody else moved the card at the same moment, so a move needs a second write. The first one went through."""
+        self.fault({'match': 'PUT', 'times': 1, 'after': True, 'set': {'issue': 101, 'labels': ['status::building', 'status::qa'], 'events': [
+                       [1, 'add', 'status::building'], [2, 'add', 'status::qa']]},
+                    'run': ['git', '--git-dir', str(self.bare), 'update-ref', '-d', PREFIX + 'issue-101']})
+        self.assertExit(79, self.a.forge('card', 'move', '101', 'Building', config=self.claimed), 'LOST')
+        self.assertEqual(len(self.written()), 1)
+        self.assertFalse(self.a.halt.exists())
 
 
 if __name__ == '__main__':
