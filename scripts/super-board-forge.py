@@ -368,7 +368,17 @@ DRAFT = [(('--title',), {'required': True}), (('--body-file',), {'required': Tru
 # What each kind of agent calls itself; `help --lane` prints the usage of these.
 EVERY_LANE = ('run check', 'run guard', 'run quota', 'issue get', 'issue comments', 'issue comment', 'issue label')
 WORKER = (*EVERY_LANE, 'issue claim', 'issue release', 'card status', 'card move', 'card list', 'change get', 'change list', 'change diff', 'change comment',
-          'change threads', 'change resolve', 'change note', 'change push', 'repo raw-url', 'auth status')
+          'change threads', 'change resolve', 'change note', 'change push', 'repo raw-url', 'auth status', 'claim stage', 'claim checkpoint')
+# On a shared board the claim's verbs take the place of the assignee's; elsewhere they do not exist.
+ONLY_SHARED, NEVER_SHARED = ('claim stage', 'claim checkpoint'), ('issue claim', 'issue release')
+LOCK_CODES = '''
+Several machines share this board, and --config is the claim of your card. "state" in the JSON on stdout
+is the answer of a lock, and it comes before the codes above:
+  11  BUSY: another machine has that issue; leave it alone and go on
+  66  INVALID: not your claim, or the branch or change of another card; nothing was sent
+  79  LOST or UNKNOWN while run check passes: your card is not yours any more. Write nothing more, leave
+      branch and worktree as they are, report lock-lost. The run goes on
+'''
 LANES = {
     'classify': EVERY_LANE,
     'preflight': (*EVERY_LANE, 'card status', 'card move', 'card list', 'change get', 'change list', 'change diff'),
@@ -501,6 +511,8 @@ def usage(verb):
 
 def lane_help(lane, forge, config):
     """The one source for what the prompts of super-board-wave.js and super-board-lane.sh say about a forge."""
+    shared = getattr(forge, 'owner', None)
+    verbs = [verb for verb in LANES[lane] if verb not in (NEVER_SHARED if shared else ONLY_SHARED)]
     flag = f' --config {shlex.quote(os.path.abspath(config))}' if config else ''
     return f'''This board is on {forge.name}. Write a PR as {forge.example_ref} (the `ref` field); issues are #N everywhere.
 {forge.name} details, read them when you need one: .claude/skills/super-board/references/forge/{forge.notes}
@@ -511,13 +523,13 @@ The verb comes first. Output is JSON; --fields a,b picks fields (issue: {' '.joi
 change: {' '.join(FIELDS['change'])}).
 
 Verbs of the {lane} lane
-{''.join(usage(verb) for verb in LANES[lane])}{forge.review_help if lane == 'review' else ''}
+{''.join(usage(verb) for verb in verbs)}{forge.review_help if lane == 'review' else ''}
 Exit codes
   64  the call was wrong and nothing was sent: fix the call and go on
   3   not found: that issue, PR, column or card does not exist; handle it for this card
   69  the forge refused: handle it for this card, do not send a write again
   79  halted: stop, make no more forge calls, keep claims, worktree, card and approval
-'''
+{LOCK_CODES if shared else ''}'''
 
 
 def call(*argv):

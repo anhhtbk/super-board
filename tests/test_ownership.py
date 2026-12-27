@@ -296,6 +296,24 @@ class AnotherCard(Claimed):
         self.assertEqual((self.written(), self.changed()), ([], ['create']))
 
 
+class LaneHelp(Claimed):
+    """help --lane is where a lane learns its verbs and what a no means."""
+
+    def test_a_lane_on_a_shared_board_learns_its_claim_verbs_and_the_answers_of_a_lock(self):
+        said = self.a.forge('help', '--lane', 'build', config=self.claimed).stdout
+        for word in ('claim stage', 'claim checkpoint', 'BUSY', 'LOST', 'UNKNOWN', 'lock-lost'):
+            self.assertIn(word, said)
+        for word in ('issue claim', 'issue release', 'claim take', 'claim yield', 'claim release'):
+            self.assertNotIn(word, said)
+
+    def test_a_board_of_one_machine_says_nothing_about_locks(self):
+        alone = self.config('alone', self.root, **{**self.settings, 'distributed': {'enabled': False}})
+        said = self.a.forge('help', '--lane', 'build', config=alone).stdout
+        self.assertIn('issue claim', said)
+        for word in ('claim stage', 'claim checkpoint', 'BUSY', 'lock-lost'):
+            self.assertNotIn(word, said)
+
+
 class SharedBoard(Claimed):
     """What the other machine's bot wrote is ours too; nobody else's is."""
 
