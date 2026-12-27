@@ -70,6 +70,10 @@ Verbs
   lock inspect                one of them: --issue <n>, or --target <branch> for its merge lock
   lock probe                  for a person: can the bot create, renew and delete a lock here? Says what it would
                               do; --apply does it, on a lock of its own
+  lock recover                for a person, a Maintainer: give back the lock of a machine that died. --issue <n> or
+                              --target <branch>, --expected-oid <oid> as lock inspect shows it, --reason <text>. Says
+                              what it found and would do; --apply --old-worker-stopped <worker id> does it: takes the
+                              old bot off and leaves a note. --column <c> also moves the card
   claim take <n>              distributed boards only: take one issue for this session. --run <uuid>, --stage, and
                               --column <c>, where the plan saw it, and --head <sha> of its change. 11 when somebody has
                               it or it is not as planned. Prints the config a lane works with, and its change
@@ -434,6 +438,8 @@ VERBS = {
     'lock list': (None, False, [(('--json',), {'action': 'store_true'})]),
     'lock inspect': (None, False, [(('--issue',), {'type': positive}), (('--target',), {}), (('--json',), {'action': 'store_true'})]),
     'lock probe': (None, False, [(('--apply',), {'action': 'store_true'})]),
+    'lock recover': (None, False, [(('--issue',), {'type': positive}), (('--target',), {}), (('--expected-oid',), {'required': True, 'type': full_sha}), (('--reason',), {'required': True}),
+                                   (('--column',), {}), (('--old-worker-stopped',), {}), (('--apply',), {'action': 'store_true'})]),
     'claim take': (None, False, [NUMBER, (('--run',), {'required': True, 'type': run_id}), (('--stage',), {'required': True, 'choices': STAGES}), (('--column',), {'required': True}), (('--head',), {'type': full_sha})]),
     'claim stage': (None, False, [(('stage',), {'choices': STAGES})]),
     'claim checkpoint': (None, False, STEP),
@@ -458,7 +464,7 @@ WRITES = {
     **dict.fromkeys(('board inspect', 'card list', 'card status', 'issue get', 'issue list', 'issue history', 'issue comments', 'change list', 'change get',
                      'change diff', 'change threads', 'change approval', 'change mergeable', 'change history', 'repo raw-url', 'user permission', 'repo get',
                      'lock list', 'lock inspect', 'auth status', 'help --lane', 'run check', 'run halt', 'run resume', 'run guard', 'run quota')),
-    **dict.fromkeys(('board setup', 'auth bot', 'auth renew', 'lock probe'), 'operator'),
+    **dict.fromkeys(('board setup', 'auth bot', 'auth renew', 'lock probe', 'lock recover'), 'operator'),
     **dict.fromkeys(('issue create', 'label ensure'), 'new'),
     **dict.fromkeys(('card add', 'card move', 'issue edit', 'issue comment', 'issue label', 'issue claim', 'issue release', 'issue close'), 'issue'),
     **dict.fromkeys(('change ready', 'change body', 'change comment', 'change note', 'change resolve', 'change merge'), 'change'),
@@ -467,7 +473,7 @@ WRITES = {
 }
 
 # verb: options of which exactly one must be given
-ONE_OF = {'board inspect': ('columns', 'id', 'title', 'access'), 'lock inspect': ('issue', 'target'), 'issue comment': ('body', 'body_file'), 'change comment': ('body', 'body_file')}
+ONE_OF = {'board inspect': ('columns', 'id', 'title', 'access'), 'lock inspect': ('issue', 'target'), 'lock recover': ('issue', 'target'), 'issue comment': ('body', 'body_file'), 'change comment': ('body', 'body_file')}
 
 
 def parse(argv):

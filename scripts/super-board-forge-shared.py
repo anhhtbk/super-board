@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""A machine on a board that several machines share: what must be in order before it may claim a card.
-Loaded by the forge CLI (board inspect) and by onboard's checks, never run by hand. It reads and
-changes nothing. The lock itself is super-board-forge-lock.py; the claim, super-board-forge-claim.py.
+"""A machine on a board that several machines share: what must be in order before it may claim a card,
+and what a person does about the claim of a machine that died. Loaded by the forge CLI (board inspect,
+lock recover) and by onboard's checks, never run by hand. The lock itself is super-board-forge-lock.py;
+the claim, super-board-forge-claim.py.
 """
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
+import time
+import uuid
 
 HOOK = 'guard-shared-board.py'
 GIT = (2, 31)  # rev-parse --path-format, and refspecs that leave something out
@@ -93,3 +97,166 @@ def remote(adapter, bad):
         bad('bot', f'another machine holds {", ".join(others)} as {name}: two machines may not share a bot',
             f'give this machine another one: add it to distributed.bots, delete {adapter.identity_file()} and the token beside it here, then {adapter.verb("auth bot --as <bot>")}. '
             'If those locks are from an earlier identity of this machine, a person recovers them: super-board-forge.py lock recover')
+
+
+# ── after a machine died ────────────────────────────────────────────────
+
+class Recovery:
+    """A person gives back one lock whose owner is gone. Age proves nothing, so the person says that the old
+    machine has stopped; what can be seen of it being alive refuses. The old claim is replaced by one of ours in
+    a single step, and only when it is still the one the person looked at."""
+
+    def __init__(self, adapter, args):
+        self.adapter, self.args, self.forge, self.board, self.owner = adapter, args, adapter.forge, adapter.board, adapter.owner
+        if not self.board.machine:
+            self.owner.refuse('this machine has no identity for this project yet: run /super-board onboard')
+        adapter.need_bot()
+        self.person = self.operator()
+        self.locks = self.owner.locks
+        self.key = self.locks.issue(args.issue) if args.issue is not None else self.locks.target(args.target)
+        self.on = f'--issue {args.issue}' if args.issue is not None else f'--target {args.target}'
+        self.attention = []
+
+    def operator(self):
+        """The person at the keyboard, by their own login."""
+        self.adapter.act_as(user=True)
+        try:
+            name, level = self.adapter.read('me')
+        finally:
+            self.adapter.act_as(user=False)
+        if name.lower() in (bot.lower() for bot in self.owner.bots()):
+            self.owner.refuse(f'glab is signed in as {name}, a bot. A person recovers a lock: sign in to glab as yourself')
+        if level < 40:
+            self.owner.refuse(f'only a Maintainer of {self.board.repo()} may recover a lock, and {name} is none')
+        return name
+
+    def run(self):
+        row = self.found()
+        claim, issue = row['claim'], self.key.kind == 'issue'
+        seen = self.look_at_issue(claim) if issue else self.look_at_merge(claim)
+        said = {'applied': False, 'name': self.key.name, 'oid': row['oid'], 'claim': claim, **seen, 'attention': self.attention}
+        old = claim['worker_id']
+        if not self.args.apply:
+            again = f'lock recover {self.on} --expected-oid {row["oid"]} --reason <text> --old-worker-stopped {old} --apply'
+            return {**said, 'next': f'When worker {old} is switched off or cut off from GitLab, and nothing it sent is still under way: {self.adapter.verb(again)}'}
+        if self.args.old_worker_stopped != old:
+            self.owner.refuse(f'--apply needs --old-worker-stopped {old}: your word that this worker is switched off or cut off, and that nothing it sent is still under way. Nothing was changed')
+        return {**said, **self.apply(row, seen), 'applied': True}
+
+    def found(self):
+        """The lock as the person saw it, with nothing that says its owner lives."""
+        locks, name = self.locks, self.key.name
+        rows = {row['name']: row for row in locks.list()}
+        row = rows.get(name)
+        if not row or row['oid'] != self.args.expected_oid:
+            locks.fail('BUSY', f'{name} is ' + (f'at {row["oid"]} now' if row else 'gone') + f', not at {self.args.expected_oid}: look again. Nothing was changed', name=name, oid=row and row['oid'])
+        claim = row['claim']
+        if not claim:
+            locks.fail('UNKNOWN', f'{name} holds no claim this version can read: {row["reason"]}. It stays as it is', name=name, oid=row['oid'])
+        here = next((mine for mine in locks.local() if mine['handle'] == row['handle']), None)
+        if here:
+            lives = self.lock.started(here['owner']['pid']) in ('', here['owner']['started'])
+            for _ in range(0 if lives else 20):  # its supervisor sees within seconds that the owner has ended
+                if not locks.supervised(row['handle']):
+                    break
+                time.sleep(0.5)
+            if lives or locks.supervised(row['handle']):
+                locks.fail('BUSY', f'{name} is held by a run on this machine that is still there (process {here["owner"]["pid"]}): stop that run', name=name, handle=row['handle'])
+        elif not row['stale']:
+            locks.fail('BUSY', f'{name} was renewed at {claim["heartbeat_at"]}, so worker {claim["worker_id"]} may well be alive. Stop it; '
+                       f'this works {locks.settings.stale_after_seconds} s after its last heartbeat', name=name, claim=claim)
+        for other in rows.values():
+            theirs = other['claim'] or {}
+            if other is not row and theirs.get('run_id') == claim['run_id'] and not other['stale']:
+                locks.fail('BUSY', f'the run that holds {name} renewed {other["name"]} at {theirs["heartbeat_at"]}, so it is alive: stop it first', name=name, claim=claim)
+            if self.key.kind == 'issue' and theirs.get('kind') == 'merge' and theirs['iid'] == claim['iid']:
+                locks.fail('BUSY', f'#{claim["iid"]} was being merged into {theirs["target"]}. Recover that lock first: '
+                           + self.adapter.verb(f'lock recover --target {theirs["target"]} --expected-oid {other["oid"]} --reason <text>'), name=name, claim=claim)
+        return row
+
+    @property
+    def lock(self):
+        return self.owner.lock
+
+    # ── what GitLab says about the work ─────────────────────────────────
+    def look_at_issue(self, claim):
+        number, column = claim['iid'], self.args.column
+        if column and column not in self.adapter.read('columns'):
+            self.owner.refuse(f'this board has no column named {column}')
+        now, holders = self.adapter.read('now', number), self.adapter.read('holders', number)
+        listed = {bot.lower() for bot in self.owner.bots()}
+        # A recovery that did not finish has the claim of its own machine: then every bot of the board is left over.
+        old = sorted(name for bot, name in holders.items() if name.lower() in listed and (bot == claim['bot_id'] or claim['stage'] == 'recovery'))
+        stay = sorted(set(now['assignees']) - set(old))
+        change, checkpoint = self.asked(lambda: self.owner.change_of(number)), self.asked(lambda: self.owner.checkpoint(number))
+        if change:
+            change['merge_status'] = self.asked(lambda: (lambda found: 'mergeable' if found[0] else found[1])(self.adapter.read('mergeable', change['number'])))
+        branch = (change or checkpoint or {}).get('branch')
+        there = self.asked(lambda: self.adapter.git.remote_branches([branch])) if branch else None
+        if checkpoint and branch and (there or {}).get(branch) != checkpoint['sha']:
+            self.attention.append(f'{branch} is at {(there or {}).get(branch)}, not at {checkpoint["sha"]} as the checkpoint says: look at what was pushed after it')
+        if not change and not checkpoint:
+            self.attention.append('there is no open change and no checkpoint: what the old machine did not push is only there')
+        merged = [one['number'] for one in self.asked(lambda: self.adapter.read('changes', 'merged', 100, False, f'issue-{number}-')) or []]
+        if merged and now['column'] != 'Done' and column != 'Done':
+            self.attention.append(f'{", ".join(f"!{one}" for one in merged)} of this issue is merged, and the card is in {now["column"]}: is it done? --column Done moves it')
+        if stay:
+            self.attention.append(f'{", ".join(stay)} stays assigned, so no machine takes the card before a person changes that')
+        return {'issue': now, 'change': change, 'checkpoint': checkpoint, 'branch': branch and {'name': branch, 'sha': (there or {}).get(branch)}, 'remove': old,
+                'plan': [f'put a recovery claim in the place of {self.args.expected_oid}, or stop when it changed', *([f'move the card to {column}'] if column else []),
+                         f'take {", ".join(old)} off #{number}' if old else f'take nobody off #{number}: the bot of the old claim is not assigned',
+                         f'leave a note on #{number}', 'give the lock back. Branches and changes stay as they are']}
+
+    def look_at_merge(self, claim):
+        if self.args.column:
+            self.owner.refuse('--column is for the lock of an issue')
+        number = claim['mr_iid']
+        found = self.adapter.read('merge_result', number)
+        if found['state'] == 'locked':
+            self.locks.fail('BUSY', f'GitLab is merging !{number} right now: wait for it', name=self.key.name, claim=claim)
+        if found['state'] == 'merged' and found['sha'] != claim['reviewed_head']:
+            self.attention.append(f'!{number} was merged at {found["sha"]}, not at the reviewed {claim["reviewed_head"]}: look at {claim["target"]}')
+        if found['state'] == 'merged':
+            self.attention.append(f'!{number} is merged: when you recover #{claim["iid"]}, --column Done moves its card')
+        return {'change': {'number': number, **found, 'reviewed_head': claim['reviewed_head']}, 'issue': {'number': claim['iid']},
+                'plan': [f'put a recovery claim in the place of {self.args.expected_oid}, or stop when it changed', f'look at !{number} again',
+                         f'give the lock of {claim["target"]} back. #{claim["iid"]} keeps its own lock: recover it afterwards']}
+
+    def asked(self, look):
+        """A look that must not end the recovery: what it cannot tell goes to the person."""
+        try:
+            return look()
+        except self.forge.ForgeError as error:
+            self.attention.append(str(error))
+            return None
+
+    # ── putting it right ────────────────────────────────────────────────
+    def apply(self, row, seen):
+        locks, old, began = self.locks, row['claim'], time.monotonic()
+        facts = {name: old[name] for name in ('iid', 'mr_iid', 'reviewed_head', 'issue_claim_id')} if self.key.kind == 'merge' else {}
+        handle = locks.replace(self.key, row['oid'], str(uuid.uuid4()), os.getpid(), **facts)
+        locks.log('RECOVERED', old, began, row['oid'], f'{self.person}: {self.args.reason}')
+        try:
+            with self.owner.using(handle):
+                if self.key.kind == 'issue':
+                    self.settle(handle, old, seen)
+                elif self.look_at_merge(old)['change'] != seen['change']:
+                    self.owner.unverified(f'!{old["mr_iid"]} changed meanwhile')
+            locks.release(handle)
+        except self.forge.ForgeError as error:
+            raise self.forge.ForgeError(error.code, f'{error}. {self.key.name} is under a recovery claim of this machine now; see it with '
+                                        f'{self.adapter.verb("lock inspect " + self.on)}, then recover that one', error.data) from None
+        return {'removed': seen['remove'], 'lock': 'RELEASED'} if self.key.kind == 'issue' else {'lock': 'RELEASED'}
+
+    def settle(self, handle, old, seen):
+        number, mine = old['iid'], self.locks.open(handle)[1]['claim']['claim_id']
+        if self.args.column:
+            self.owner.move(number, self.args.column)
+        for bot in seen['remove']:
+            if bot in self.adapter.assigned(number, bot, 'REMOVE')['assignees']:
+                self.owner.unverified(f'{bot} is still assigned to #{number}')
+        self.adapter.leave_note(number, f'[orchestrator] [report] recovered\n\n{self.person} gave back the lock of worker {old["worker_id"]}, which has stopped.\n'
+                                f'- Why: {self.args.reason}\n- Old claim: {self.args.expected_oid}, {old["stage"]}, last heartbeat {old["heartbeat_at"]}\n'
+                                f'- Taken off: {", ".join(seen["remove"]) or "nobody"}\n- Recovery: {mine}')
+        if not any(mine in note['body'] for note in self.adapter.read('evidence', 'issues', number)):
+            self.owner.unverified(f'the note about the recovery is not on #{number}')

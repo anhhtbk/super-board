@@ -712,6 +712,14 @@ until then. If your host ends a command sooner, run the gate in the background, 
             return {'applied': False, 'steps': ['create', 'read', 'renew', 'delete']}
         return {'applied': True, **self.locks().probe()}
 
+    def lock_recover(self, args):
+        if not hasattr(self, 'owner') or not self.board.config['distributed'].get('enabled'):
+            self.fail(self.forge.CONFIG, 'lock recover is for a shared board, one with distributed on')
+        return self.forge.load('super-board-forge-shared.py').Recovery(self, args).run()
+
+    def read_holders(self, number):
+        return {user['id']: user['username'] for user in self.one(f'{self.path()}/issues/{number}')['assignees']}
+
     def read_answer(self, path):
         """What GitLab says to one GET, a refusal included: board inspect tells refusals apart."""
         answer = self.ask([path])
