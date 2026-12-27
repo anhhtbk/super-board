@@ -18,6 +18,16 @@ Integration branch: `gitlab/d1-distributed-locks`. Nothing here is pushed or mer
 | 9 | Supported backend: the Claude workflow. `claude-p` and Codex stop before any claim | Section 7 of the spec allows it; they cannot give the guarantee of decision 6 yet |
 | 10 | The merge lock replaces the local `merge.lock` directory only when distributed is on | The old gate stays byte-for-byte the same path when off |
 | 11 | Off or absent means no lock ref is read or written and no output changes | Backward compatibility, T14 |
+| 12 | A write to a card the caller did not claim takes that card's own lock first: one try, never a wait, released right after the write is verified. BUSY means skip the write and report it. Covers issues filed by QA and Review, `/super-collect`, sweep, stranded, reconcile | Section 5, point 7 of the spec. One try cannot deadlock, so holding the own card's lock meanwhile is safe |
+| 13 | `issue create` needs a valid claim or a verified local worker, not a lock: the issue has no IID yet. Everything after it (card add, card move) follows decision 12 | The only write with no key to lock. Two machines can still file the same bug twice: a written limit |
+| 14 | A lock's LOST or UNKNOWN stops that card, not the wave. It writes no run halt file; lanes and the workflow read `state` in the JSON to tell it from a halted run, which also exits 79 | One lost card must not stop the others |
+| 15 | Stranded is decided by the lock, not by local PIDs: a Building card with a live, STALE or unreadable lock is left alone and reported. Only a card with no lock may be moved, under decision 12 | Machine B must never reset machine A's card, T10 |
+| 16 | `distributed.bots` lists the bot usernames of all machines. An author note of a listed bot counts as ours for the resolved-threads check; an unlisted author never does. Reports of another bot are answered with a new note, not edited | `own_note` knows only the current bot, so B could not finish A's MR. Approval rules do not change |
+| 17 | A claim's config file lives in local state outside `configs/`. With distributed on, a script that finds no claim config stops; it never falls back to the board config | Files in `configs/` are read as boards |
+| 18 | Takeover of `merge.lock` by age is unreachable with distributed on | Decision 4 |
+| 19 | Accepted branch names: `issue-<N>-...` and `loop/issue-<N>`. `ui-refine-loop` (`refine/<slug>`) and lanes started by hand without a claim are refused with distributed on | They have no issue lock. A written limit |
+| 20 | Fetch, prune and cleanup code excludes `sb-lock/*` | A default `git fetch` copies lock refs into every clone |
+| 21 | The live planner query drops assignees, so its assignee filter never works live. It is fixed for distributed mode only; the old path stays as it is and the defect is reported | Decision 11: off means no output changes |
 
 Error classes and exit codes: BUSY 11 (the existing "claim lost") · LOST, UNKNOWN 79 (stop writing, keep everything) ·
 DENIED 69 · INVALID 66. The JSON on stdout carries the class in `state`, so nobody has to parse text.
@@ -38,6 +48,8 @@ Ownership enforcement in `call()`, wave claim (fills the slots, skips BUSY, re-r
 checkpoint, yield, resume, sweep under the card's own lock, planner snapshot, workflow, local-only stop, backend refusal.
 - [ ] T02, T03, T04, T10, T11, T16 pass
 - [ ] Every mutating verb is refused without a valid claim, proven by a table-driven test over VERBS
+- [ ] Decisions 12 to 17, 19 and 21 each have a test, including a live-path planner test that does not use `--items`
+- [ ] Preflight gets a claim config per card, not one for the batch
 
 ### D3 · Merge gate
 Blocked by: D2.
