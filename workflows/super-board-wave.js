@@ -89,7 +89,7 @@ const CLASSIFY_SCHEMA = {
 const STAGE_SCHEMA = {
   type: 'object',
   properties: {
-    status: { type: 'string', enum: ['advanced', 'bounced', 'blocked', 'human-gate', 'failed', 'halted', ...LOST] },
+    status: { type: 'string', enum: ['advanced', 'bounced', 'blocked', 'human-gate', 'failed', 'halted'] },
     column: { type: 'string' },
     detail: { type: 'string' },
     prUrl: { type: 'string' },
@@ -106,6 +106,8 @@ const STAGE_SCHEMA = {
   },
   required: ['status', 'column', 'detail'],
 }
+// Not in the literal above: the Codex lane has the same one, and never runs a shared board.
+STAGE_SCHEMA.properties.status.enum.push(...LOST)
 
 const LANE = {
   build:  { skill: 'super-build',  section: 'Builder',  phase: 'Build' },
