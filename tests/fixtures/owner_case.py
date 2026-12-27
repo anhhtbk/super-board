@@ -114,6 +114,10 @@ class OwnerCase(BoardCase):
     def fault(self, *faults):
         self.gitlab({**self.now(), 'faults': list(faults)})
 
+    def lose(self, number=101):
+        """The lock is gone, as after a takeover that has finished."""
+        self.git('--git-dir', self.bare, 'update-ref', '-d', f'{PREFIX}issue-{number}')
+
     def written(self):
         """Every write GitLab was sent since the last look: (method and path, body)."""
         found = []

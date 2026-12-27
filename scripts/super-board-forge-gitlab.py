@@ -98,6 +98,9 @@ ISSUE_REF = r'(?:https?://[^\s#]+/-/(?:issues|work_items)/\d+|(?:[\w.-]+(?:/[\w.
 CLOSES = re.compile(r'\b(?:clos(?:e[sd]?|ing)|fix(?:e[sd]|ing)?|resolv(?:e[sd]?|ing)|implement(?:s|ed|ing)?):?\s+'
                     rf'((?:(?:issues?\s+)?{ISSUE_REF}(?:\s*,?\s+and\s+|\s*,\s*|\s+)?)+)', re.I)
 
+# A change that does a part of an issue says Refs #N.
+LINKS = re.compile(CLOSES.pattern.replace('(?:', '(?:refs?|', 1), re.I)
+
 BOTS_QUERY = 'query($ids:[ID!]){users(ids:$ids,first:100){nodes{id bot}}}'
 
 
@@ -268,10 +271,10 @@ def locate(diff, side, line):
     return old + away, new + away, None
 
 
-def body_links(body, url, project):
+def body_links(body, url, project, words=CLOSES):
     """The issues of this project a description closes."""
     found, home = set(), f'{url}/{project}/-/'.lower()
-    for run in CLOSES.findall(body):
+    for run in words.findall(body):
         for word in re.findall(ISSUE_REF, run):
             place, _, number = word.rpartition('#') if '#' in word else word.rpartition('/')
             if place.lower() in ('', project.lower(), f'{home}issues', f'{home}work_items'):
@@ -1313,6 +1316,18 @@ until then. If your host ends a command sooner, run the gate in the background, 
         return {'number': change['iid'], 'ref': f'!{change["iid"]}', 'title': change['title'], 'body': change['description'] or '',
                 'url': change['web_url'], 'state': status, 'labels': names(change['labels']), 'headRefName': change['source_branch'],
                 'headRefOid': change['sha'], 'baseRefName': change['target_branch'], 'mergeCommit': {'oid': merged} if status == 'MERGED' else None}
+
+    def ties(self, change):
+        """What ties a change to an issue: its branch, whose project that is in, and the issues it is linked to."""
+        issues = body_links(change['description'] or '', self.url, self.board.repo(), LINKS)
+        # That list is empty for another target than the default branch, and for a few seconds after opening.
+        issues |= {issue['iid'] for issue in self.many(f'{self.path()}/merge_requests/{change["iid"]}/closes_issues') if issue['project_id'] == change['project_id']}
+        return {'number': change['iid'], 'branch': change['source_branch'], 'sha': change['sha'], 'issues': sorted(issues)}
+
+    def read_tied(self, number):
+        """The open changes whose branch is named for an issue. A fork's branch may have any name."""
+        return [self.ties(change) for change in self.many(f'{self.path()}/merge_requests', state='opened', scope='all')
+                if change['source_project_id'] == change['project_id'] and self.owner.issue_of(change['source_branch']) == number]
 
     def with_files(self, changes):
         """Add the file list and line counts, which only GraphQL has."""

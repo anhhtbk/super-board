@@ -45,7 +45,7 @@ def rule(name, merge=40, push=40):
 def change(number, title='', **more):
     """status: its detailed_merge_status, or a list of them, one per look, the last for good.
     behind: the checks that fail behind open threads. pipeline: its status. pressed: who approved.
-    closes: what closes_issues lists, as numbers. While threads are open and the project wants
+    closes: what closes_issues lists, as numbers. source: the project its branch is in, when a fork. While threads are open and the project wants
     them resolved, that is the status."""
     return {'iid': number, 'title': title, 'description': None, 'state': 'opened', 'labels': [], 'source_branch': f'b{number}', 'target_branch': 'main',
             'sha': None, 'draft': False, 'merge_commit_sha': None, 'squash_commit_sha': None, 'merged_at': None, 'author': 'ann', 'notes': [], 'diff': '', 'files': [], 'lines': {},
@@ -123,8 +123,8 @@ class Rest:
         return {**shown, 'id': 1000 + found['iid'], 'web_url': self.link('work_items', found['iid']), 'assignees': [self.author(name) for name in found['assignees']]}
 
     def change(self, found):
-        shown = {name: value for name, value in found.items() if name not in ('notes', 'diff', 'files', 'lines', 'status', 'behind', 'pipeline', 'pressed', 'closes')}
-        shown['project_id'] = 16
+        shown = {name: value for name, value in found.items() if name not in ('notes', 'diff', 'files', 'lines', 'status', 'behind', 'pipeline', 'pressed', 'closes', 'source')}
+        shown['project_id'], shown['source_project_id'] = 16, found.get('source', 16)
         return {**shown, 'id': 2000 + found['iid'], 'web_url': self.link('merge_requests', found['iid']), 'author': self.author(found['author'])}
 
     def note(self, found):

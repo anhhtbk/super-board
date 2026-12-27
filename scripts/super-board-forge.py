@@ -71,7 +71,8 @@ Verbs
   lock probe                  for a person: can the bot create, renew and delete a lock here? Says what it would
                               do; --apply does it, on a lock of its own
   claim take <n>              distributed boards only: take one issue for this session. --run <uuid>, --stage, and
-                              --column <c>, where the plan saw it. Prints the config a lane works with
+                              --column <c>, where the plan saw it, and --head <sha> of its change. 11 when somebody has
+                              it or it is not as planned. Prints the config a lane works with, and its change
   auth status                 who the forge CLI is logged in as; 66 when it is not
   auth bot                    GitLab, for a person: create the bot the config names, or give it a new token
                               on this machine. Safe to repeat. --maintainer: that role instead of Developer
@@ -414,7 +415,7 @@ VERBS = {
     'lock list': (None, False, [(('--json',), {'action': 'store_true'})]),
     'lock inspect': (None, False, [(('--issue',), {'type': positive}), (('--target',), {}), (('--json',), {'action': 'store_true'})]),
     'lock probe': (None, False, [(('--apply',), {'action': 'store_true'})]),
-    'claim take': (None, False, [NUMBER, (('--run',), {'required': True, 'type': run_id}), (('--stage',), {'required': True, 'choices': STAGES}), (('--column',), {'required': True})]),
+    'claim take': (None, False, [NUMBER, (('--run',), {'required': True, 'type': run_id}), (('--stage',), {'required': True, 'choices': STAGES}), (('--column',), {'required': True}), (('--head',), {'type': full_sha})]),
     'auth status': (None, True, []),
     'auth bot': (None, False, [(('--maintainer',), {'action': 'store_true'})]),
     'auth renew': (None, False, []),

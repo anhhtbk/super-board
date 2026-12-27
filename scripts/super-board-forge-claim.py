@@ -11,7 +11,9 @@ card is written under a lock of its own, taken for that one write.
 from __future__ import annotations
 
 from contextlib import contextmanager
+import json
 import os
+import re
 import subprocess
 
 
@@ -44,6 +46,12 @@ class Owner:
     def __init__(self, adapter, lock):
         self.adapter, self.board, self.forge, self.lock = adapter, adapter.board, adapter.forge, lock
         self.known = None
+
+    @staticmethod
+    def issue_of(branch):
+        """The issue a branch belongs to by its name, or None."""
+        found = re.fullmatch(r'issue-([1-9]\d*)-.+|loop/issue-([1-9]\d*)', branch or '')
+        return int(found[1] or found[2]) if found else None
 
     @property
     def locks(self):
@@ -91,6 +99,74 @@ class Owner:
         path = self.claims() / f'issue-{args.number}.{claim["claim_id"]}.json'
         self.lock.keep(path, {**self.board.config, 'claim': {'handle': handle, 'iid': args.number, 'claim_id': claim['claim_id'], 'run_id': args.run,
                                                               'board': os.path.abspath(self.board.config_file)}})
+        try:
+            change = self.compare(args)
+        except self.forge.ForgeError:
+            # Nothing was written yet.
+            locks.release(handle)
+            path.unlink()
+            raise
         with self.using(handle):
-            self.adapter.assigned(args.number, self.board.bot(), 'APPEND')
-        return {'iid': args.number, 'config': str(path), 'claim_id': claim['claim_id'], 'run_id': args.run, 'stage': args.stage, 'column': args.column, 'change': None}
+            try:
+                now = self.adapter.assigned(args.number, self.board.bot(), 'APPEND')
+                if now != {'state': 'OPEN', 'column': args.column, 'assignees': [self.board.bot()]}:
+                    self.changed(f'#{args.number} changed while it was assigned: {now["state"]} in {now["column"]}, assigned to {", ".join(now["assignees"]) or "nobody"}')
+            except self.forge.ForgeError:
+                self.leave(args.number)
+                locks.release(handle)
+                path.unlink()
+                raise
+        return {'iid': args.number, 'config': str(path), 'claim_id': claim['claim_id'], 'run_id': args.run, 'stage': args.stage, 'column': args.column, 'change': change}
+
+    def compare(self, args):
+        """Is the issue still what the plan saw, and free? Its one open change, or None."""
+        now = self.adapter.read('now', args.number)
+        others = sorted(set(now['assignees']) - {self.board.bot()})
+        if now['state'] != 'OPEN' or now['column'] != args.column:
+            self.changed(f'#{args.number} is {now["state"]} in {now["column"]}, not open in {args.column}')
+        if others:
+            self.changed(f'#{args.number} is assigned to {", ".join(others)}')
+        if args.column == 'Ready':
+            waits = self.waits(args.number)
+            if waits:
+                self.changed(f'#{args.number} cannot start: {waits}')
+        change = self.change_of(args.number)
+        if args.head and args.head != (change or {}).get('sha'):
+            self.changed(f'#{args.number} has ' + (f'!{change["number"]} at {change["sha"]}' if change else 'no open change') + f', not a change at {args.head}')
+        return change
+
+    def change_of(self, number):
+        """The open change of an issue, or None. In doubt a person has to look."""
+        found = self.adapter.read('tied', number)
+        if len(found) > 1:
+            self.refuse(f'#{number} has several open changes, {", ".join(f"!{change["number"]}" for change in found)}: a person has to close all but one')
+        for change in found:
+            if change.pop('issues').count(number) == 0:
+                self.refuse(f'!{change["number"]} has a branch of #{number} but is not linked to it: a person has to look')
+        return found[0] if found else None
+
+    def leave(self, number):
+        """Take this machine's bot off an issue, and nobody else."""
+        bot = self.board.bot()
+        if bot in self.adapter.read('now', number)['assignees'] and bot in self.adapter.assigned(number, bot, 'REMOVE')['assignees']:
+            self.unverified(f'{bot} is still assigned to #{number}')
+
+    def unverified(self, message):
+        raise self.forge.ForgeError(self.forge.HALTED, f'{message}; the lock is kept', {'state': 'UNKNOWN', 'reason': message})
+
+    def changed(self, message):
+        raise self.forge.ForgeError(self.forge.CLAIM_LOST, message, {'state': 'CHANGED', 'reason': message})
+
+    def waits(self, number):
+        """What still blocks an issue, by the planner's own reading; '' when it can start."""
+        script = os.path.join(os.path.dirname(os.path.abspath(self.forge.__file__)), 'super-board-deps.sh')
+        done = subprocess.run(['bash', script, '--config', self.board.config_file, '--repo', self.board.repo(), '--issues', str(number)], capture_output=True, text=True)
+        try:
+            found = json.loads(done.stdout)[str(number)] if done.returncode == 0 else None
+        except (ValueError, KeyError):
+            found = None
+        if not found:
+            raise self.forge.ForgeError(self.forge.REFUSED, f'what #{number} waits for could not be read: {done.stderr.strip()[-300:]}')
+        if found['runnable']:
+            return ''
+        return 'a person has to act first' if found['humanGated'] else found['why'] or ', '.join(f'#{blocker} is open' for blocker in found['openBlockers'])

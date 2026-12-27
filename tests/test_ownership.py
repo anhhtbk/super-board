@@ -8,7 +8,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'fixtures'))
-from owner_case import PREFIX, OwnerCase, forge, new_id  # noqa: E402
+from owner_case import FREE, PREFIX, OwnerCase, change, forge, issue, new_id  # noqa: E402
 
 
 class VerbTable(unittest.TestCase):
@@ -43,7 +43,7 @@ class Refused(OwnerCase):
 
 
 class Taking(OwnerCase):
-    def take(self, machine=None, number=101, *more, column='Ready', stage='build'):
+    def take(self, *more, machine=None, number=101, column='Ready', stage='build'):
         return (machine or self.a).forge('claim', 'take', number, '--run', new_id(), '--stage', stage, '--column', column, *more)
 
     def test_a_claim_is_a_lock_an_assignee_and_a_config(self):
@@ -61,6 +61,67 @@ class Taking(OwnerCase):
         self.assertEqual(self.a.data('lock', 'inspect', '--issue', '101')['handle'], block['handle'])
         # The session is the owner: the lock outlives the command that took it.
         self.assertEqual(json.loads(Path(block['handle']).read_text())['owner']['pid'], self.a.session.process.pid)
+
+    def test_a_card_that_is_not_as_the_plan_saw_it_is_given_back(self):
+        """The plan is minutes old when a claim is made: every fact is looked up again under the lock."""
+        for name, now in {'a person has it': {'assignees': ['ann']}, 'the other machine has it': {'assignees': ['robot2']}, 'a person has it too': {'assignees': ['ann', 'robot']},
+                          'it was moved': {'labels': ['status::qa']}, 'it is closed': {'state': 'closed'},
+                          'it waits for another one': {'description': '## Blocked by\n- #102\n'}, 'nobody can tell': {'description': 'x'}}.items():
+            with self.subTest(name):
+                self.has(issue(101, 'Export', **{'labels': ['status::ready'], 'description': FREE, **now}), issue(102, 'Other', labels=['status::qa'], description=FREE))
+                before = self.issue()
+                result = self.take()
+                self.assertExit(11, result)
+                self.assertEqual(json.loads(result.stdout)['state'], 'CHANGED')
+                self.assertEqual((self.written(), self.issue(), self.refs()), ([], before, {}))
+                self.assertEqual(list((self.root / '.git/super-board/claims').glob('*')), [])
+
+    def ready(self, *changes):
+        self.has(issue(101, 'Export', labels=['status::ready'], description=FREE), changes=changes)
+
+    def test_the_change_of_the_issue_comes_with_the_claim(self):
+        ours = {'source_branch': 'issue-101-export', 'sha': 'a' * 40}
+        theirs = [change(7, source_branch='issue-1010-x', description='Closes #101'), change(8, **{**ours, 'source': 99}, description='Closes #101'), change(9, **ours, state='closed')]
+        for name, more in {'closing it': {'description': 'Closes #101'}, 'a part of it': {'description': 'Refs #101'}, 'linked on GitLab only': {'closes': [101]},
+                           'of an older run': {'description': 'Closes #101', 'source_branch': 'loop/issue-101'}}.items():
+            with self.subTest(name):
+                self.ready(change(5, **{**ours, **more}), *theirs)
+                found = self.take('--head', 'a' * 40)
+                self.assertExit(0, found)
+                self.assertEqual(json.loads(found.stdout)['change'], {'number': 5, 'branch': more.get('source_branch', 'issue-101-export'), 'sha': 'a' * 40})
+                self.lose()
+
+    def test_a_change_that_is_in_doubt_ends_the_claim(self):
+        ours = {'source_branch': 'issue-101-export', 'sha': 'a' * 40, 'description': 'Closes #101'}
+        for name, code, changes in (('two of them', 66, [change(5, **ours), change(6, **{**ours, 'source_branch': 'issue-101-again'})]),
+                                    ('it names another issue', 66, [change(5, **{**ours, 'description': 'Closes #102'})]),
+                                    ('it has another head', 11, [change(5, **{**ours, 'sha': 'b' * 40})]), ('it is gone', 11, [])):
+            with self.subTest(name):
+                self.ready(*changes)
+                self.assertExit(code, self.take('--head', 'a' * 40))
+                self.assertEqual((self.written(), self.refs()), ([], {}))
+
+    def test_an_assign_that_did_not_work_out_is_no_claim(self):
+        """Between the look and the assign there is time for a person, who always wins."""
+        assign = {'match': 'issueSetAssignees', 'times': 1}
+        for name, code, fault, left in (
+                ('a person was faster', 11, {'set': {'issue': 101, 'assignees': ['ann']}}, ['ann']),
+                ('a person came as well', 11, {'after': True, 'set': {'issue': 101, 'assignees': ['ann', 'robot']}}, ['ann']),
+                ('it was moved', 11, {'after': True, 'set': {'issue': 101, 'labels': ['status::blocked']}}, []),
+                ('it was not taken up', 11, {'after': True, 'set': {'issue': 101, 'assignees': []}}, []),
+                ('GitLab says no', 69, {'status': 403}, [])):
+            with self.subTest(name):
+                self.ready()
+                self.fault({**assign, **fault})
+                self.assertExit(code, self.take())
+                self.assertEqual((self.issue()['assignees'], self.refs()), (left, {}))
+                self.assertEqual(list((self.root / '.git/super-board/claims').glob('*')), [])
+        self.assertFalse(self.a.halt.exists())
+
+    def test_a_lost_answer_to_the_assign_is_settled_by_the_card(self):
+        self.fault({'match': 'issueSetAssignees', 'times': 1, 'after': True, 'down': True})
+        self.assertExit(0, self.take())
+        self.assertEqual((self.issue()['assignees'], list(self.refs())), (['robot'], [PREFIX + 'issue-101']))
 
 
 if __name__ == '__main__':
