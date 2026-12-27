@@ -285,6 +285,34 @@ class AnotherCard(Claimed):
         self.assertEqual((self.written(), self.changed()), ([], ['create']))
 
 
+class SharedBoard(Claimed):
+    """What the other machine's bot wrote is ours too; nobody else's is."""
+
+    def test_the_author_notes_of_every_listed_bot_can_be_settled(self):
+        def readable(*authors):
+            self.update(5, 'changes', draft=False, notes=[note(number, '<!-- super-board:author-note v1 -->\nPurpose: x', author, resolvable=True)
+                                                          for number, author in enumerate(authors, 1)])
+            return self.a.data('change', 'mergeable', '5', config=self.claimed)['mergeable']
+        state = self.now()
+        self.gitlab({**state, 'project': {**state['project'], 'only_allow_merge_if_all_discussions_are_resolved': True}})
+        self.assertTrue(readable('robot', 'robot2'))
+        self.assertFalse(readable('robot', 'mallory'), 'a bot that is not listed')
+
+    def test_a_card_is_claimed_for_the_bot_of_this_machine(self):
+        self.assertExit(0, self.a.forge('issue', 'claim', '102', '--bot', 'robot2'))
+        self.assertEqual(self.issue(102)['assignees'], ['robot'], 'not the one asked for, nor the one in the config')
+
+    def test_the_branches_of_the_locks_are_no_work_branches(self):
+        """Also for a board that does not share: another board of the project may."""
+        alone = self.config('alone', self.root, **{name: value for name, value in self.settings.items() if name != 'distributed'})
+        for name in ('sb-lock/v1/issue-101', 'refs/heads/sb-lock/v1/issue-101', 'heads/sb-lock/v1/issue-101'):
+            with self.subTest(name):
+                self.assertExit(64, self.a.forge('change', 'prune', name, config=alone))
+        self.git('checkout', '-q', '-b', 'sb-lock/v1/issue-9', cwd=self.root)
+        self.assertExit(64, self.a.forge('change', 'push', config=alone))
+        self.assertEqual(self.changed(), ['create'])
+
+
 class Operator(Claimed):
     def test_what_an_operator_does_works_from_the_board_and_never_from_a_claim(self):
         for verb in ('board setup', 'lock probe --apply', f'claim take 102 --run {new_id()} --stage qa --column QA'):

@@ -48,6 +48,8 @@ class Git:
         found = sorted(set(branches) & self.protected(cwd))
         if found:
             self.refuse(f'{", ".join(found)} is protected')
+        if locks := [branch for branch in branches if branch.split('/')[0] == 'sb-lock']:
+            self.refuse(f'{", ".join(locks)} is a lock, not a branch to work on')
 
     # ── sending ─────────────────────────────────────────────────────────
     def run(self, *args, cwd=None):

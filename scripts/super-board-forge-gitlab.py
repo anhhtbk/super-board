@@ -1601,8 +1601,8 @@ until then. If your host ends a command sooner, run the gate in the background, 
             return False, why, change, []
         open_ones = [discussion for discussion in self.read_discussions(number)
                      if any(note['resolvable'] and not note['resolved'] for note in discussion['notes'])]
-        me = self.read_user()
-        if not open_ones or not all(self.own_note(discussion, me) for discussion in open_ones):
+        ours = {self.read_user()} | (self.owner.bots() if self.board.machine else set())
+        if not open_ones or not all(self.own_note(discussion, ours) for discussion in open_ones):
             return (False, why, change, []) if open_ones else (None, 'checking', change, [])
         # Only our own notes are in the way. What else is wrong stands behind them.
         checks = self.project(CHECKS_QUERY, iid=str(number))['mergeRequest']['mergeabilityChecks']
@@ -1619,9 +1619,9 @@ until then. If your host ends a command sooner, run the gate in the background, 
         return True, None, change, [discussion['id'] for discussion in open_ones]
 
     @staticmethod
-    def own_note(discussion, me):
+    def own_note(discussion, ours):
         """An author note super-board wrote and nobody answered."""
-        return all(note['author']['username'] == me and AUTHOR_NOTE in note['body'] for note in discussion['notes'] if not note['system'])
+        return all(note['author']['username'] in ours and AUTHOR_NOTE in note['body'] for note in discussion['notes'] if not note['system'])
 
     def mergeable(self, number, wait=lambda found: found[0] is None):
         """GitLab works the answer out in the background, so ask until it has one."""
