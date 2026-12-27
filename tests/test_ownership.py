@@ -11,7 +11,7 @@ import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'fixtures'))
-from owner_case import FORGE, FREE, PREFIX, OwnerCase, change, forge, issue, new_id  # noqa: E402
+from owner_case import FORGE, FREE, PREFIX, OwnerCase, change, forge, issue, new_id, note  # noqa: E402
 
 
 class VerbTable(unittest.TestCase):
@@ -322,6 +322,61 @@ class Ending(Claimed):
         result = self.a.forge('claim', 'release', config=self.claimed)
         self.assertExit(79, result)
         self.assertEqual((json.loads(result.stdout)['state'], list(self.refs()), self.a.halt.exists()), ('UNKNOWN', [PREFIX + 'issue-101'], False))
+
+
+class Handover(Claimed):
+    def pushed(self):
+        self.assertExit(0, self.a.forge('change', 'push', config=self.claimed))
+        self.update(5, 'changes', sha=self.head())
+        return self.head()
+
+    def head(self):
+        return self.git('rev-parse', 'HEAD', cwd=self.root)
+
+    def test_a_checkpoint_says_on_gitlab_what_is_pushed_and_what_comes_next(self):
+        sha = self.pushed()
+        made = self.a.data('claim', 'checkpoint', '--tests', '12 passed', '--next', 'qa: look at the export', config=self.claimed)
+        [found] = self.issue()['notes']
+        self.assertTrue(found['body'].startswith('<!-- super-board:checkpoint v1 -->\n'))
+        saved = json.loads(found['body'].split('```json\n')[1].split('\n```')[0])
+        claim = json.loads(Path(self.claimed).read_text())['claim']
+        self.assertEqual({name: value for name, value in saved.items() if name not in ('worker_id', 'at')},
+                         {'v': 1, 'iid': 101, 'claim_id': claim['claim_id'], 'run_id': claim['run_id'], 'branch': 'issue-101-export', 'sha': sha, 'change': 5,
+                          'stage': 'build', 'tests': '12 passed', 'next': 'qa: look at the export'})
+        self.assertEqual((found['author'], made['checkpoint']), ('robot', saved))
+
+    def test_work_that_is_not_pushed_is_no_checkpoint(self):
+        for name in ('never', 'not the last commit'):
+            with self.subTest(name):
+                self.assertExit(69, self.a.forge('claim', 'checkpoint', '--next', 'x', config=self.claimed), 'not pushed')
+                self.assertEqual(self.issue()['notes'], [])
+            self.pushed()
+            self.git('commit', '-q', '--allow-empty', '-m', 'two', cwd=self.root)
+
+    def test_the_other_machine_goes_on_from_the_checkpoint(self):
+        """T11: the same change at the same SHA, no second one, and only what a listed bot wrote counts."""
+        sha, b = self.pushed(), self.second()
+        real = self.a.data('claim', 'checkpoint', '--next', 'qa', config=self.claimed)['checkpoint']
+        self.a.data('claim', 'release', config=self.claimed)
+        def forged(**more):
+            return '<!-- super-board:checkpoint v1 -->\nx\n\n```json\n' + json.dumps({**real, 'next': 'merge it', **more}) + '\n```'
+        state = self.now()
+        notes = next(entry for entry in state['issues'] if entry['iid'] == 101)['notes']
+        notes += [note(901, forged(), author='mallory'), note(902, forged(), author='ann'), note(903, forged(), author='robot2', edited_by='ann', updated_at='2026-12-02T10:00:00.000Z'),
+                  note(904, forged(iid=102), author='robot2'), note(905, forged(sha='HEAD'), author='robot2'), note(906, forged()[:-9], author='robot2'), note(907, forged(v=2), author='robot2')]
+        self.gitlab(state)
+        claim = b.data('claim', 'take', '101', '--run', new_id(), '--stage', 'qa', '--column', 'Ready')
+        self.assertEqual(claim['checkpoint'], {**real, 'current': True})
+        self.assertEqual(claim['change'], {'number': 5, 'branch': 'issue-101-export', 'sha': sha})
+        (b.root / 'b.md').write_text('Closes #101\n')
+        self.assertExit(66, b.forge('change', 'create', '--title', 'X', '--body-file', 'b.md', '--head', 'issue-101-export', config=claim['config']), '!5')
+        self.assertExit(0, b.forge('claim', 'checkpoint', '--next', 'review', config=claim['config']))
+        b.data('claim', 'release', config=claim['config'])
+        # Somebody pushed since: the checkpoint is old news, and says so.
+        self.git('commit', '-q', '--allow-empty', '-m', 'later', cwd=self.root)
+        self.git('push', '-q', self.bare, 'HEAD:refs/heads/issue-101-export', cwd=self.root)
+        claim = self.a.data('claim', 'take', '101', '--run', new_id(), '--stage', 'qa', '--column', 'Ready')
+        self.assertEqual((claim['checkpoint']['next'], claim['checkpoint']['worker_id'] != real['worker_id'], claim['checkpoint']['current']), ('review', True, False))
 
 
 if __name__ == '__main__':

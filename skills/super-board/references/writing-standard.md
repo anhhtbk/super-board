@@ -371,6 +371,19 @@ Local tests: npx playwright test e2e/upload-size.spec.ts
 label: `[builder] [blocker] uses new Date() — replace with clock.now()`. Owners: `builder`,
 `qa`, `reviewer`.
 
+**Checkpoint** — only on a board that several machines share (`distributed`). The forge CLI writes it
+(`claim checkpoint`, `claim yield`), never an agent by hand: a new note on the issue each time, and nobody edits
+one, since an edited checkpoint does not count.
+
+````
+<!-- super-board:checkpoint v1 -->
+[orchestrator] [report] checkpoint · build: another machine can go on from here
+
+```json
+{"v": 1, "iid": 101, "claim_id": "…", "run_id": "…", "worker_id": "…", "branch": "issue-101-export", "sha": "…", "change": 5, "stage": "build", "tests": "12 passed", "next": "qa", "at": "2026-12-28T10:00:00Z"}
+```
+````
+
 **Reviewer report** — ONE comment per PR, edited in place every round (find it by the
 `<!-- super-review:report -->` marker and edit it with `change comment --edit`; post a new one only on the first round).
 R-ids never change; a new finding takes the next free id.

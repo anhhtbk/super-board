@@ -19,6 +19,9 @@ import sys
 import uuid
 
 
+MARK = '<!-- super-board:checkpoint v1 -->'
+
+
 def session():
     """The Claude session this command runs in: the nearest process above it named claude. None without one."""
     def ps(what, pid):
@@ -195,7 +198,10 @@ class Owner:
         self.lock.keep(path, {**self.board.config, 'claim': {'handle': handle, 'iid': args.number, 'claim_id': claim['claim_id'], 'run_id': args.run,
                                                               'board': os.path.abspath(self.board.config_file)}})
         try:
-            change = self.compare(args)
+            change, checkpoint = self.compare(args), self.checkpoint(args.number)
+            if checkpoint:
+                branch = checkpoint['branch']
+                checkpoint['current'] = not change if branch is None else (self.adapter.git.remote_branches([branch]) or {}).get(branch) == checkpoint['sha']
         except self.forge.ForgeError:
             # Nothing was written yet.
             locks.release(handle)
@@ -211,7 +217,7 @@ class Owner:
                 locks.release(handle)
                 path.unlink()
                 raise
-        return {'iid': args.number, 'config': str(path), 'claim_id': claim['claim_id'], 'run_id': args.run, 'stage': args.stage, 'column': args.column, 'change': change}
+        return {'iid': args.number, 'config': str(path), 'claim_id': claim['claim_id'], 'run_id': args.run, 'stage': args.stage, 'column': args.column, 'change': change, 'checkpoint': checkpoint}
 
     def mine(self):
         claim = self.claim()
@@ -222,6 +228,65 @@ class Owner:
     def claim_stage(self, args):
         self.locks.set_stage(self.mine()['handle'], args.stage)
         return {'stage': args.stage}
+
+    # ── what the next machine needs ─────────────────────────────────────
+    def claim_checkpoint(self, args):
+        claim = self.mine()
+        with self.using(claim['handle']):
+            return {'checkpoint': self.save_checkpoint(claim, args)}
+
+    def save_checkpoint(self, claim, args):
+        """One note, looked up again on GitLab: what is not read back is not saved."""
+        locks, change = self.locks, self.change_of(claim['iid'])
+        branch, sha = self.pushed(claim['iid'], change)
+        saved = {'v': 1, 'iid': claim['iid'], 'claim_id': claim['claim_id'], 'run_id': claim['run_id'], 'worker_id': locks.account['worker_id'], 'branch': branch, 'sha': sha,
+                 'change': change and change['number'], 'stage': locks.open(claim['handle'])[1]['stage'], 'tests': args.tests, 'next': args.next, 'at': locks.stamp()}
+        self.adapter.leave_note(claim['iid'], f'{MARK}\n[orchestrator] [report] checkpoint · {saved["stage"]}: another machine can go on from here\n\n```json\n{json.dumps(saved, ensure_ascii=False)}\n```')
+        if self.checkpoint(claim['iid']) != saved:
+            self.unverified(f'the checkpoint of #{claim["iid"]} is not on GitLab as it was written')
+        return saved
+
+    def pushed(self, number, change):
+        """The branch of an issue and the SHA the remote has for it. A commit that is only here is an error."""
+        rows = [row.split() for row in self.forge.git('for-each-ref', '--format=%(refname:lstrip=2) %(objectname)', 'refs/heads/').splitlines()]
+        here = {branch: sha for branch, sha in rows if self.issue_of(branch) == number}
+        branches = sorted({*here, *([change['branch']] if change else [])})
+        if not branches:
+            return None, None
+        there = self.adapter.git.remote_branches(branches)
+        if there is None:
+            raise self.forge.ForgeError(self.forge.REFUSED, 'the remote cannot be asked which branches it has')
+        for branch, sha in here.items():
+            if sha != there.get(branch) and (branch not in there or not self.contains(there[branch], sha)):
+                raise self.forge.ForgeError(self.forge.REFUSED, f'{branch} is not pushed: {sha[:12]} is only on this machine')
+        branch = change['branch'] if change else branches[0]
+        if len(branches) > 1 and not change or branch not in there:
+            self.refuse(f'#{number} has the branches {", ".join(branches)} and no change says which one counts')
+        return branch, there[branch]
+
+    def contains(self, new, old):
+        return self.adapter.git.run('merge-base', '--is-ancestor', old, new).returncode == 0
+
+    def checkpoint(self, number):
+        """The newest checkpoint of an issue that one of our bots wrote and nobody edited, or None."""
+        lock, words = self.lock, lambda value: isinstance(value, str)
+        says = {**{name: lock.SAYS[name] for name in ('v', 'claim_id', 'run_id', 'worker_id', 'stage')}, 'iid': lambda value: value == number, 'tests': words, 'next': words, 'at': lock.moment,
+                'branch': lambda value: value is None or self.issue_of(value) == number, 'sha': lambda value: value is None or lock.text(lock.OID)(value),
+                'change': lambda value: value is None or lock.number(value)}
+        for note in reversed(self.adapter.read('evidence', 'issues', number)):
+            found = re.fullmatch(re.escape(MARK) + r'\n.*?```json\n(.*)\n```', note['body'].strip(), re.S)
+            if found and note['user']['login'] in self.bots() and note['updated_at'] == note['created_at']:
+                try:
+                    saved = lock.strict(found[1])
+                    if set(saved) == set(says) and all(good(saved[name]) for name, good in says.items()):
+                        return saved
+                except (ValueError, TypeError, AttributeError):
+                    pass  # not one of ours, whoever wrote it
+        return None
+
+    def bots(self):
+        """The bots of every machine on this board."""
+        return {self.board.bot(), *self.board.config['distributed'].get('bots', [])}
 
     def claim_release(self, args):
         claim = self.mine()

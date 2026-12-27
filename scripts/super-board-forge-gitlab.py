@@ -1241,6 +1241,13 @@ until then. If your host ends a command sooner, run the gate in the background, 
     def issue_comment(self, args):
         return self.comment('issues', args, f'Comment outcome unknown for #{args.number}; inspect before retrying')
 
+    def leave_note(self, number, text):
+        """A note on an issue. Whoever leaves it looks for it afterwards, so a lost answer is no failure yet."""
+        try:
+            self.deliver(['-X', 'POST', f'{self.path()}/issues/{number}/notes'], {'body': text})
+        except Unclear as problem:
+            print(f'[forge] the answer to a note on #{number} was lost: {problem}', file=sys.stderr)
+
     def edit_issue(self, number, data, what):
         return self.write('PUT', f'{self.path()}/issues/{number}', data, f'{what} outcome unknown for issue #{number}; reconcile before retrying')
 
