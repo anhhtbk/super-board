@@ -16,6 +16,7 @@ import os
 import re
 import subprocess
 import sys
+from types import SimpleNamespace
 import uuid
 
 
@@ -294,6 +295,33 @@ class Owner:
             with self.using(claim['handle']):
                 self.leave(claim['iid'])
         return self.locks.release(claim['handle'])
+
+    def claim_yield(self, args):
+        claim = self.mine()
+        if self.locks.open(claim['handle'])[1]['state'] == 'RELEASED':
+            return self.locks.release(claim['handle'])
+        if args.column not in self.adapter.read('columns'):
+            self.refuse(f'this board has no column named {args.column}')
+        with self.using(claim['handle']):
+            checkpoint = self.save_checkpoint(claim, args)
+            self.move(claim['iid'], args.column)
+            self.leave(claim['iid'])
+        return {**self.locks.release(claim['handle']), 'column': args.column, 'checkpoint': checkpoint}
+
+    def move(self, number, column):
+        """Move a card and look where it is: a doubt about it keeps the lock, and does not end the run."""
+        before, self.board.best_effort = self.board.best_effort, True
+        try:
+            self.adapter.card_move(SimpleNamespace(number=number, columns=[column], id=None))
+        except self.forge.ForgeError as problem:
+            if (problem.data or {}).get('state'):
+                raise
+            print(f'[forge] moving #{number}: {problem}', file=sys.stderr)
+        finally:
+            self.board.best_effort = before
+        now = self.adapter.read('now', number)['column']
+        if now != column:
+            self.unverified(f'#{number} is in {now}, not in {column}')
 
     def compare(self, args):
         """Is the issue still what the plan saw, and free? Its one open change, or None."""

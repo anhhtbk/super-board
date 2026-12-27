@@ -378,6 +378,35 @@ class Handover(Claimed):
         claim = self.a.data('claim', 'take', '101', '--run', new_id(), '--stage', 'qa', '--column', 'Ready')
         self.assertEqual((claim['checkpoint']['next'], claim['checkpoint']['worker_id'] != real['worker_id'], claim['checkpoint']['current']), ('review', True, False))
 
+    def give_up(self):
+        return self.a.forge('claim', 'yield', '--column', 'QA', '--next', 'qa', config=self.claimed)
+
+    def test_yield_saves_moves_unassigns_and_only_then_unlocks(self):
+        self.pushed()
+        self.calls()
+        result = self.give_up()
+        self.assertExit(0, result)
+        said = json.loads(result.stdout)
+        self.assertEqual((said['state'], said['column'], said['checkpoint']['next']), ('RELEASED', 'QA', 'qa'))
+        self.assertEqual([what.rsplit('/', 1)[-1] for what, _ in self.written()], ['notes', '101', 'ASSIGN'])
+        self.assertEqual((self.issue()['labels'], self.issue()['assignees'], [ref for ref in self.refs() if 'sb-lock' in ref]), (['status::qa'], [], []))
+
+    def test_a_yield_that_cannot_be_verified_keeps_the_lock(self):
+        self.pushed()
+        for name, match, done in (('the note', 'notes', []), ('the move', 'add_labels', ['notes']), ('the assignee', 'issueSetAssignees', ['notes', 'move'])):
+            with self.subTest(name):
+                self.fault({'match': match, 'writes': True, 'down': True})
+                result = self.give_up()
+                self.assertExit(79, result)
+                self.assertEqual(json.loads(result.stdout)['state'], 'UNKNOWN')
+                self.assertEqual((self.issue()['assignees'], self.issue()['labels']), (['robot'], ['status::qa' if 'move' in done else 'status::ready']))
+                self.assertIn(PREFIX + 'issue-101', self.refs())
+        self.assertFalse(self.a.halt.exists())
+        # Every answer is lost, but the work is done, and a look at GitLab says so.
+        self.fault({'writes': True, 'after': True, 'down': True})
+        self.assertExit(0, self.give_up())
+        self.assertNotIn(PREFIX + 'issue-101', self.refs())
+
 
 if __name__ == '__main__':
     unittest.main()
