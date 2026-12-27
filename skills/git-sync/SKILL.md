@@ -13,6 +13,8 @@ skip a hook (`--no-verify`).
 
 1. Run `git status`, `git branch --show-current` and `git rev-parse --abbrev-ref @{upstream}`.
 2. Run `git fetch` and `git rev-list --left-right --count HEAD...@{upstream}` for ahead/behind.
+   When a config in `.claude/super-board/configs/` has `distributed.enabled: true`, name the branch in every
+   fetch and pull (`git fetch origin <branch>`): the board's locks are branches too.
 3. Stop on a detached HEAD.
 4. Stop when a merge, rebase, cherry-pick or revert is in progress that this run did not start
    (`.git/MERGE_HEAD`, `.git/rebase-merge`, `.git/rebase-apply`, `.git/CHERRY_PICK_HEAD`).

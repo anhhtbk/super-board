@@ -34,6 +34,7 @@ when, kind, name, sha, path, action, reason. Restore with
 Adapted from BookKeepingApp's cleanup-wt (Eric Tech), generalised for any repo.
 """
 import datetime
+import glob
 import json
 import os
 import subprocess
@@ -87,6 +88,22 @@ def context(cwd):
     wts = list_worktrees(top)
     root = real(wts[0]["path"]) if wts else real(top)
     return {"cwd": top, "top": real(top), "root": root, "common": common}
+
+
+# A shared board (distributed.enabled) keeps each claim as a branch under sb-lock/. No clone needs a copy.
+WITHOUT_LOCKS = ("+refs/heads/*:refs/remotes/origin/*", "^refs/heads/sb-lock/*")
+
+
+def shared(root):
+    """True when a board of this project is shared by several machines."""
+    for path in glob.glob(os.path.join(root, ".claude", "super-board", "configs", "*.json")):
+        try:
+            with open(path) as fh:
+                if json.load(fh)["distributed"]["enabled"] is True:
+                    return True
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    return False
 
 
 def list_worktrees(cwd):
@@ -350,6 +367,8 @@ def plan(ctx, args):
             if r["name"] in ("origin", "origin/HEAD"):
                 continue
             branch = r["name"][len("origin/"):]
+            if branch.startswith("sb-lock/"):
+                continue  # a claim of a shared board, not work
             open_pr = (prs or {}).get("open", {}).get(branch)
             skip = branch in protected or open_pr is not None or prs is None
             f = {"branch": branch, "open_pr": open_pr, "known": prs is not None, "today": is_today(r["ts"]),
@@ -514,7 +533,8 @@ def run(argv):
     if not ctx:
         raise RuntimeError("not inside a git repository")
     if args["fetch"]:
-        code, _, err = git(ctx["cwd"], "fetch", "--prune", "--quiet", "origin", timeout=20 if args.get("quiet") else 120)
+        code, _, err = git(ctx["cwd"], "fetch", "--prune", "--quiet", "origin", *(WITHOUT_LOCKS if shared(ctx["root"]) else ()),
+                           timeout=20 if args.get("quiet") else 120)
         if code != 0 and not args.get("quiet"):
             print("note: fetch failed (%s) -- using refs as of the last fetch" % (err.splitlines() or ["?"])[0])
     gate = None

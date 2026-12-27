@@ -109,6 +109,8 @@ echo "$OUT" | q '.create_staging == true and .deploy == "Vercel deploys main" an
   || fail "no staging should recommend creating it: $OUT"
 git -C "$T" branch staging
 python3 "$SETUP" branch --root "$T" | q '.staging == "staging" and .create_staging == false' || fail "existing staging should be used"
+git -C "$T" update-ref refs/remotes/origin/sb-lock/v1/issue-7 main
+python3 "$SETUP" branch --root "$T" | q '.branches == ["main","staging"]' || fail "a shared board's locks are no branches to choose from"
 
 # ── gh stub: state in $GH_STATE, calls in $GH_LOG ──────────────────────────────
 mkdir -p "$WORK/bin"

@@ -117,4 +117,23 @@ OUT=$(cd "$R" && echo '{"hook_event_name":"SessionStart"}' | python3 "$CW" --aut
 gone feat-auto
 printf '%s' "$OUT" | jq -e '.hookSpecificOutput.hookEventName == "SessionStart"' >/dev/null || fail "--auto under a hook should emit hook JSON, got: $OUT"
 
+# 7 -- a board that several machines share keeps its locks as branches: they are not fetched here, and never planned.
+g push -q origin trunk:refs/heads/sb-lock/v1/issue-7
+(cd "$R" && python3 "$CW" >/dev/null)
+g rev-parse -q --verify refs/remotes/origin/sb-lock/v1/issue-7 >/dev/null || fail "without a shared board the fetch takes every branch"
+g push -q origin trunk:refs/heads/sb-lock/v1/issue-8 trunk:refs/heads/feat-new
+g update-ref -d refs/remotes/origin/sb-lock/v1/issue-8
+g update-ref -d refs/remotes/origin/feat-new
+g update-ref refs/remotes/origin/feat-gone trunk
+mkdir -p "$R/.claude/super-board/configs"
+echo '{"forge": "gitlab", "distributed": {"enabled": true, "protocol": 1}}' > "$R/.claude/super-board/configs/shared.json"
+OUT=$(cd "$R" && python3 "$CW")
+printf '%s' "$OUT" | grep -q 'fetch failed' && fail "the fetch that leaves the locks out should work, got: $OUT"
+g rev-parse -q --verify refs/remotes/origin/sb-lock/v1/issue-8 >/dev/null && fail "a shared board's locks must not be fetched"
+g rev-parse -q --verify refs/remotes/origin/feat-new >/dev/null || fail "the other branches should still be fetched"
+g rev-parse -q --verify refs/remotes/origin/feat-gone >/dev/null && fail "a branch gone from the remote should still be pruned"
+g update-ref refs/remotes/origin/sb-lock/v1/issue-9 trunk
+OUT=$(cd "$R" && python3 "$CW" --no-fetch)
+printf '%s' "$OUT" | grep -q 'sb-lock' && fail "a lock is not a branch to clean up, got: $OUT"
+
 echo "PASS: test-cleanup-wt.sh"

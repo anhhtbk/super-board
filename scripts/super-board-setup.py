@@ -76,7 +76,7 @@ OLD_LABELS = {
 }
 SKILLS = ["super-board", "super-build", "super-qa", "super-review", "super-collect", "visual", "git-sync", "ui-refine-loop", "pr-security-review"]
 OLD_SKILL_DIRS = ["super-refine", "cleanup-wt", "arch-loop"]
-BIN = ["super-board-project-verifier.py", "super-board-skills-ready.py", "super-board-host.sh", "super-board-codex-wave.sh", "super-board-lane.sh", "super-board-codex-lane.sh", "super-board-calibration.py", "super-board-verification-ready.py", "super-board-github-read.py", "super-board-forge.py", "super-board-forge-github.py", "super-board-forge-gitlab.py", "super-board-forge-git.py", "super-board-forge-lock.py", "super-board-forge-claim.py", "super-board-collect-state.py", "super-board-run.sh", "super-board-gh-guard.sh", "super-board-card.sh", "super-board-status.py", "super-board-wave-plan.sh",
+BIN = ["super-board-project-verifier.py", "super-board-skills-ready.py", "super-board-host.sh", "super-board-codex-wave.sh", "super-board-lane.sh", "super-board-codex-lane.sh", "super-board-calibration.py", "super-board-verification-ready.py", "super-board-github-read.py", "super-board-forge.py", "super-board-forge-github.py", "super-board-forge-gitlab.py", "super-board-forge-git.py", "super-board-forge-lock.py", "super-board-forge-claim.py", "super-board-wave-claim.py", "super-board-collect-state.py", "super-board-run.sh", "super-board-gh-guard.sh", "super-board-card.sh", "super-board-status.py", "super-board-wave-plan.sh",
        "super-board-deps.sh", "super-board-preflight.sh", "super-board-merge-gate.sh",
        "super-board-merge-policy.py", "super-board-approval.py", "super-board-env-check.sh", "super-board-agents-md.py",
        "super-board-settings.py", "super-board-setup.py", "super-board-usage.sh", "super-board-pr-body.sh",
@@ -611,7 +611,7 @@ def branch(root):
                     rf"branches:\s*\[?\s*['\"]?{re.escape(default)}\b", body):
                 deploy = f"{os.path.basename(wf)} deploys {default}"
                 break
-    return {"git": True, "branches": [b for b in allb if not b.startswith(("issue-", "feat/", "fix/"))][:8],
+    return {"git": True, "branches": [b for b in allb if not b.startswith(("issue-", "feat/", "fix/", "sb-lock/"))][:8],
             "default": default, "staging": staging, "deploy": deploy,
             "recommend": staging or "staging", "create_staging": staging is None,
             "create_command": None if staging else f"git push origin {default}:staging"}
