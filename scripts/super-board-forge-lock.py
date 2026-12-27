@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import ctypes
 import fcntl
 import hashlib
 import importlib.util
@@ -359,17 +360,34 @@ def settings(forge, config):
     return found
 
 
+def hardware():
+    """What tells this machine from another, as a digest; '' when the system does not say."""
+    try:
+        if sys.platform == 'darwin':
+            found, wait = (ctypes.c_ubyte * 16)(), (ctypes.c_long * 2)(5, 0)
+            said = '' if ctypes.CDLL(None).gethostuuid(found, wait) else bytes(found).hex()
+        else:
+            said = Path('/etc/machine-id').read_text(encoding='utf-8').strip()
+    except (OSError, AttributeError, ValueError):
+        said = ''
+    return hashlib.sha256(f'super-board {said}'.encode()).hexdigest() if said else ''
+
+
 def worker(forge, path):
-    """Who this machine is for one project: worker_id, bot, name. Never made up on the way."""
+    """Who this machine is for one project: worker_id, bot, name, machine. Never made up on the way."""
     try:
         found = strict(Path(path).read_text(encoding='utf-8'))
     except FileNotFoundError:
         refuse(forge, f'this machine has no identity for this project yet ({path}): run /super-board onboard')
     except (OSError, ValueError):
         found = None
-    rules = {'v': SAYS['v'], 'worker_id': text(UUID), 'bot': text(r'[\w.-]+'), 'name': lambda value: isinstance(value, str)}
+    rules = {'v': SAYS['v'], 'worker_id': text(UUID), 'bot': text(r'[\w.-]+'), 'name': lambda value: isinstance(value, str), 'machine': text(r'(?:[0-9a-f]{64})?')}
     if not isinstance(found, dict) or set(found) != set(rules) or not all(good(found[name]) for name, good in rules.items()):
         refuse(forge, f'{path} is not the identity of a machine; correct it by hand, and never copy it from another machine')
+    here = hardware()
+    if here and found['machine'] and found['machine'] != here:
+        refuse(forge, f'{path} was made on another machine, and two machines with one identity cannot tell their locks apart. '
+                      'Delete that file here, add a bot for this machine to distributed.bots, then: .claude/bin/super-board-forge.py auth bot --as <bot>')
     return found
 
 
@@ -377,7 +395,7 @@ def make_worker(forge, path, bot, name=''):
     """The identity of this machine, made the first time and the same ever after."""
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     try:
-        keep(path, {'v': 1, 'worker_id': str(uuid.uuid4()), 'bot': bot, 'name': name}, new=True)
+        keep(path, {'v': 1, 'worker_id': str(uuid.uuid4()), 'bot': bot, 'name': name, 'machine': hardware()}, new=True)
     except FileExistsError:
         pass
     return worker(forge, path)

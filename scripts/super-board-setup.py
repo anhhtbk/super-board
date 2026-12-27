@@ -76,7 +76,7 @@ OLD_LABELS = {
 }
 SKILLS = ["super-board", "super-build", "super-qa", "super-review", "super-collect", "visual", "git-sync", "ui-refine-loop", "pr-security-review"]
 OLD_SKILL_DIRS = ["super-refine", "cleanup-wt", "arch-loop"]
-BIN = ["super-board-project-verifier.py", "super-board-skills-ready.py", "super-board-host.sh", "super-board-codex-wave.sh", "super-board-lane.sh", "super-board-codex-lane.sh", "super-board-calibration.py", "super-board-verification-ready.py", "super-board-github-read.py", "super-board-forge.py", "super-board-forge-github.py", "super-board-forge-gitlab.py", "super-board-forge-git.py", "super-board-forge-lock.py", "super-board-forge-claim.py", "super-board-wave-claim.py", "super-board-collect-state.py", "super-board-run.sh", "super-board-gh-guard.sh", "super-board-card.sh", "super-board-status.py", "super-board-wave-plan.sh",
+BIN = ["super-board-project-verifier.py", "super-board-skills-ready.py", "super-board-host.sh", "super-board-codex-wave.sh", "super-board-lane.sh", "super-board-codex-lane.sh", "super-board-calibration.py", "super-board-verification-ready.py", "super-board-github-read.py", "super-board-forge.py", "super-board-forge-github.py", "super-board-forge-gitlab.py", "super-board-forge-git.py", "super-board-forge-lock.py", "super-board-forge-claim.py", "super-board-forge-shared.py", "super-board-wave-claim.py", "super-board-collect-state.py", "super-board-run.sh", "super-board-gh-guard.sh", "super-board-card.sh", "super-board-status.py", "super-board-wave-plan.sh",
        "super-board-deps.sh", "super-board-preflight.sh", "super-board-merge-gate.sh",
        "super-board-merge-policy.py", "super-board-approval.py", "super-board-env-check.sh", "super-board-agents-md.py",
        "super-board-settings.py", "super-board-setup.py", "super-board-usage.sh", "super-board-pr-body.sh",
@@ -319,6 +319,15 @@ def forge_check(root, paths):
             errors[rel] = str(error)
             continue
         forges.add(forge.forge_of(config))
+        shared = config.get("distributed")
+        if shared is not None and not (isinstance(shared, dict) and shared.get("enabled", False) is False):
+            try:
+                forge.load("super-board-forge-lock.py").settings(forge, config)
+                wrong = forge.load("super-board-forge-shared.py").backend(config)
+            except forge.ForgeError as error:
+                wrong = (str(error), "correct the distributed block")
+            if wrong:
+                errors[rel] = "; ".join(wrong)
         if forge.forge_of(config) != "gitlab":
             continue
         url, project = config["gitlab"]["url"], config["gitlab"]["project"]

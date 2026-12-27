@@ -95,6 +95,7 @@ class Owner:
         if claim and number in (None, claim['iid']):
             around = self.using(claim['handle'])
         elif what == 'new':
+            self.lock.worker(self.forge, self.adapter.identity_file())
             self.locks.account  # looks who this machine is, and that its login is that bot
             around = self.using(None)
         elif verb in ('change create', 'change push'):

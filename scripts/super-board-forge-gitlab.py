@@ -387,6 +387,10 @@ until then. If your host ends a command sooner, run the gate in the background, 
         block = self.board.gitlab()
         return Path.home() / '.config/super-board' / (quote(f'{block["url"].split("://", 1)[1]}/{block["project"]}', safe='') + '.token')
 
+    def identity_file(self):
+        """Who this machine is on a shared board; never copied to another one."""
+        return self.token_file().with_suffix('.worker.json')
+
     def token(self):
         path = self.token_file()
         try:
@@ -870,8 +874,11 @@ until then. If your host ends a command sooner, run the gate in the background, 
         def bad(check, problem, fix=''):
             report['problems'].append({'check': check, 'problem': problem, 'fix': fix})
         try:
-            if self.inspect_access(report, bad) and not args.access:
+            shared = self.forge.load('super-board-forge-shared.py') if hasattr(self, 'owner') and not args.access else None
+            if (not shared or shared.local(self, report, bad)) and self.inspect_access(report, bad) and not args.access:
                 self.inspect_board(report, bad)
+                if shared:
+                    shared.remote(self, bad)
         except Problem as problem:
             if 'glab auth login' in str(problem):  # glab knows this login, and its token is gone from the keyring
                 bad('login', f'glab has lost its login for {self.url}: {" ".join(str(problem).split())}', self.new_login())
@@ -996,6 +1003,12 @@ until then. If your host ends a command sooner, run the gate in the background, 
         project = self.one(self.path())
         return project['squash_option'], project['merge_method']
 
+    def read_mirrored(self):
+        return self.one(self.path()).get('mirror') is True
+
+    def read_robot(self, number):
+        return self.bots([{'id': number}]).get(number)
+
     def name_the_authority(self):
         return f'if your GitLab uses an internal CA, name its file: git config --global http.{self.url}/.sslCAInfo <file>'
 
@@ -1010,11 +1023,27 @@ until then. If your host ends a command sooner, run the gate in the background, 
         return self.board.bot() or self.fail(self.forge.USAGE, 'the config names no bot: set notifications.bot_identity to the username it gets, like '
                                              + self.board.repo().rsplit('/', 1)[1].lower() + '-super-board')
 
+    def shared(self, name=None):
+        """Is this board shared by several machines? Then the bot of this one is settled here: --as, what its identity
+        says, or the config, and always one of distributed.bots."""
+        board = self.board
+        if not (board.config.get('distributed') or {}).get('enabled'):
+            return self.fail(self.forge.USAGE, '--as is for a shared board, one with distributed on; here notifications.bot_identity names the bot') if name else False
+        if board.machine and name and board.machine['bot'].lower() != name.lower():
+            self.fail(self.forge.CONFIG, f'this machine already works as {board.machine["bot"]} ({self.identity_file()})')
+        bots = board.config['distributed'].get('bots') or []
+        mine = next((bot for bot in bots if bot.lower() == (name or board.bot()).lower()), None)
+        if not mine:
+            self.fail(self.forge.CONFIG, f'{name or board.bot() or "no bot"} is not in distributed.bots ({", ".join(bots) or "empty"}): add a bot for this machine there, and name it with --as')
+        board.machine = board.machine or {'bot': mine}
+        return True
+
     def read_accounts(self):
         return self.many(f'{self.path()}/service_accounts')
 
     def auth_bot(self, args):
-        """The bot, its role and its token, each made only when it is not there."""
+        """The bot, its role and its token, each made only when it is not there. On a shared board also who this machine is."""
+        shared = self.shared(args.bot)
         name = self.need_bot()
         self.act_as(user=True)
         me, level = self.read('me')
@@ -1024,6 +1053,9 @@ until then. If your host ends a command sooner, run the gate in the background, 
         path, unknown = f'{self.path()}/service_accounts', 'unknown'
         account = next((one for one in self.read('accounts') if one['username'].lower() == name.lower()), None)
         created = not account
+        if shared and account and not self.identity_file().exists() and not self.good_token(name):
+            self.fail(self.forge.CONFIG, f'{name} exists already and this machine has no token of it, so it may be the bot of another machine. Each machine needs its own: '
+                      'add a new name to distributed.bots and give that one with --as')
         if created:
             try:
                 account = self.write('POST', path, {'name': 'super-board', 'username': name}, unknown)
@@ -1031,6 +1063,8 @@ until then. If your host ends a command sooner, run the gate in the background, 
                 if 'taken' not in str(error):
                     raise
                 self.fail(self.forge.REFUSED, f'the username {name} is taken by an account that is not a bot of this project: put another one in notifications.bot_identity')
+        if shared:
+            self.forge.load('super-board-forge-lock.py').make_worker(self.forge, self.identity_file(), bot=account['username'])
         wanted, has = 40 if args.maintainer else 30, self.read('role', account['id'])
         if not has:
             self.write('POST', f'{self.path()}/members', {'user_id': account['id'], 'access_level': wanted}, unknown)
@@ -1041,7 +1075,8 @@ until then. If your host ends a command sooner, run the gate in the background, 
             with self.new_token() as keep:
                 ends = keep(self.write('POST', f'{path}/{account["id"]}/personal_access_tokens',
                                        {'name': 'super-board', 'scopes': ['api'], 'expires_at': in_a_year()}, unknown))
-        return {'username': account['username'], 'created': created, 'role': role(max(has, wanted)), 'expires_at': ends, 'token_file': str(self.token_file())}
+        return {'username': account['username'], 'created': created, 'role': role(max(has, wanted)), 'expires_at': ends, 'token_file': str(self.token_file()),
+                **({'identity_file': str(self.identity_file())} if shared else {})}
 
     def good_token(self, name):
         """When the token on this machine ends, if it is this bot's and good for a month more; else None."""

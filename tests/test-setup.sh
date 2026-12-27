@@ -381,4 +381,19 @@ labcheck --forge gitlab
 labcheck --forge gitea
 [ "$RC" != 0 ] && [ "$RC" != 1 ] && [ "$RC" != 66 ] || fail "an unknown forge is a usage error, got $RC"
 
-echo "PASS: test-setup.sh (16 scenarios)"
+# 17 — a board that several machines share: what its config says is checked offline; off says nothing.
+rm -f "$C"/*.json; glab 1.139.0
+shared() { printf '{"forge":"%s","host":"%s","worker_backend":"%s","max_workers":2,"notifications":{"bot_identity":"robot"},"gitlab":{"url":"https://gitlab.test","project":"group/team/app"},"repo":"group/app","distributed":%s}' "$1" "$2" "$3" "$4" > "$C/a.json"; labcheck; }
+shared gitlab claude workflow '{"enabled":true,"protocol":1,"bots":["robot"]}'
+echo "$OUT" | q '.forge_errors == {}' || fail "a good shared board has no error: $OUT"
+for bad in 'gitlab claude workflow {"enabled":true,"protocol":2}|protocol must be 1' 'gitlab claude workflow {"enabled":true,"protocol":1,"auto_takeover":true}|auto_takeover must be false' \
+  'gitlab claude claude-p {"enabled":true,"protocol":1}|worker_backend claude-p' 'gitlab codex workflow {"enabled":true,"protocol":1}|the host codex' 'github claude workflow {"enabled":true,"protocol":1}|gitlab board only' \
+  'gitlab claude workflow {"enabled":"yes"}|distributed'; do
+  # shellcheck disable=SC2086
+  shared ${bad%%|*}
+  echo "$OUT" | grep -q "${bad#*|}" || fail "a shared board with ${bad%%|*} must be an error: $OUT"
+done
+shared gitlab codex claude-p '{"enabled":false}'
+echo "$OUT" | q '.forge_errors == {} and .forge_warnings == {}' || fail "a board that is not shared has nothing to say: $OUT"
+
+echo "PASS: test-setup.sh (17 scenarios)"

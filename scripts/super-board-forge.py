@@ -81,7 +81,8 @@ Verbs
                               stage, --tests <results>, --next <step>. 69 when a commit here is not pushed
   auth status                 who the forge CLI is logged in as; 66 when it is not
   auth bot                    GitLab, for a person: create the bot the config names, or give it a new token
-                              on this machine. Safe to repeat. --maintainer: that role instead of Developer
+                              on this machine. Safe to repeat. --maintainer: that role instead of Developer.
+                              --as <bot>: on a shared board, which of distributed.bots this machine is
   auth renew                  GitLab, for a person: renew the bot's token. Refused while the board runs
   help --lane <lane>          what a lane agent must know about this board's forge
   run check                   exit 79 when the run is halted
@@ -439,7 +440,7 @@ VERBS = {
     'claim yield': (None, False, [(('--column',), {'required': True}), *STEP]),
     'claim release': (None, False, []),
     'auth status': (None, True, []),
-    'auth bot': (None, False, [(('--maintainer',), {'action': 'store_true'})]),
+    'auth bot': (None, False, [(('--maintainer',), {'action': 'store_true'}), (('--as',), {'dest': 'bot'})]),
     'auth renew': (None, False, []),
     'help --lane': (None, False, [(('lane',), {'choices': tuple(LANES)})]),
     'run check': (None, False, []),
