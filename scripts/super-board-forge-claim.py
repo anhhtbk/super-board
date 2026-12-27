@@ -74,8 +74,14 @@ class Owner:
         what = None if verb == 'change body' and args.body_file is None else self.forge.WRITES[verb]
         if what and what != 'operator' and self.board.config_file is None:
             self.refuse(f'{verb} needs --config with the config of a claim; several machines share this board, so none is picked for you. Nothing was sent')
+        if self.board.config.get('claim') and (what == 'operator' or verb == 'claim take'):
+            self.refuse(f'{verb} works on the board, not on one claim; give it the config of the board. Nothing was sent')
         if what in (None, 'claim'):
             yield
+            return
+        if what == 'operator':
+            with self.using(None):
+                yield
             return
         claim = self.claim()
         if claim:

@@ -285,5 +285,16 @@ class AnotherCard(Claimed):
         self.assertEqual((self.written(), self.changed()), ([], ['create']))
 
 
+class Operator(Claimed):
+    def test_what_an_operator_does_works_from_the_board_and_never_from_a_claim(self):
+        for verb in ('board setup', 'lock probe --apply', f'claim take 102 --run {new_id()} --stage qa --column QA'):
+            with self.subTest(verb):
+                self.assertExit(66, self.a.forge(*verb.split(), config=self.claimed))
+                self.assertEqual((self.written(), self.changed()), ([], ['create']))
+        self.assertExit(0, self.a.forge('board', 'setup'))
+        self.assertTrue(self.written())
+        self.assertExit(0, self.a.forge('lock', 'probe', '--apply'))
+
+
 if __name__ == '__main__':
     unittest.main()
