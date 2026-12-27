@@ -6,11 +6,12 @@ Imported by super-board-forge.py when the config turns distributed on, never run
 A claim is a lock, the bot as the assignee, and a config file: a copy of the board's config plus
 claim {handle, iid, claim_id, run_id, board}, in <git common dir>/super-board/claims/. A lane gets
 that file as its --config, and with it may write to that issue, its branch and its change. Any other
-card is written under a lock of its own, taken for that one write.
+card is written under a lock of its own, taken for that one write. A merge needs a second lock, that of
+the target branch: always taken after the issue's, and given back before it.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager
 import json
 import os
 import re
@@ -84,7 +85,7 @@ class Owner:
             yield
             return
         if what == 'operator':
-            with self.using(None):
+            with self.using():
                 yield
             return
         claim = self.claim()
@@ -93,11 +94,11 @@ class Owner:
                 pass  # a verb that finds nothing to write tells its lane too that the claim is over
         number = None if what == 'new' else self.touches(verb, args)
         if claim and number in (None, claim['iid']):
-            around = self.using(claim['handle'])
+            around = self.merging(claim, args) if verb == 'change merge' else self.using(claim['handle'])
         elif what == 'new':
             self.locks.account  # looks who this machine is, and that its login is that bot
-            around = self.using(None)
-        elif verb in ('change create', 'change push'):
+            around = self.using()
+        elif verb in ('change create', 'change push', 'change merge'):
             self.refuse(f'{verb} is for #{number} and needs the claim of that issue. Nothing was sent')
         else:
             around = self.visiting(number, claim)
@@ -166,11 +167,13 @@ class Owner:
         return claim
 
     @contextmanager
-    def using(self, handle):
-        """Check this lock around every single write of the block. None: there is none to check."""
+    def using(self, *handles):
+        """Check these locks, in this order, around every single write of the block."""
         @contextmanager
         def one_write():
-            with self.locks.owned(handle) if handle else nullcontext():
+            with ExitStack() as held:
+                for handle in handles:
+                    held.enter_context(self.locks.owned(handle))
                 self.sent = True
                 yield
         before, self.board.sending, self.sent = self.board.sending, one_write, False
@@ -229,6 +232,72 @@ class Owner:
     def claim_stage(self, args):
         self.locks.set_stage(self.mine()['handle'], args.stage)
         return {'stage': args.stage}
+
+    # ── merging ─────────────────────────────────────────────────────────
+    def merge_lock(self, claim):
+        """(handle, journal) of the merge lock taken under this claim and not given back, or None."""
+        for handle, saved in self.locks.journals():
+            if saved['claim'].get('issue_claim_id') == claim['claim_id'] and saved['state'] != 'RELEASED':
+                return handle, saved
+        return None
+
+    def claim_merge(self, args):
+        """Lock the target branch of a change, for the merge gate. One try; the issue's lock is held already."""
+        claim, locks = self.mine(), self.locks
+        with locks.owned(claim['handle']):
+            pass
+        if self.touches('change merge', args) != claim['iid']:
+            self.refuse(f'!{args.number} is not the change of #{claim["iid"]}. Nothing was locked')
+        self.aims(args.number, self.board.config.get('base_branch') or 'main', args.head)
+        handle = locks.acquire(locks.target(self.board.config.get('base_branch') or 'main'), run_id=claim['run_id'], stage='merge', owner_pid=args.owner,
+                               iid=claim['iid'], mr_iid=args.number, reviewed_head=args.head, issue_claim_id=claim['claim_id'])
+        try:
+            locks.set_stage(claim['handle'], 'merge')
+        except self.forge.ForgeError:
+            locks.release(handle)  # nothing was merged under it
+            raise
+        taken = locks.open(handle)[1]['claim']
+        return {name: taken[name] for name in ('target', 'mr_iid', 'reviewed_head', 'claim_id')}
+
+    def claim_merge_end(self, args):
+        claim = self.mine()
+        held = self.merge_lock(claim)
+        if held:
+            self.locks.release(held[0])
+            self.locks.set_stage(claim['handle'], 'review')
+        return {'state': 'RELEASED' if held else 'ABSENT'}
+
+    def merge_settled(self, claim):
+        """The issue is given back after the target. One whose merge nobody knows the end of stays locked."""
+        held = self.merge_lock(claim)
+        if held and self.locks.inspect(self.locks.open(held[0])[0])['handle'] == held[0]:
+            self.unverified(f'the merge lock of {held[1]["claim"]["target"]} is still held ({held[0]}): !{held[1]["claim"]["mr_iid"]} may have been merged')
+
+    def aims(self, number, target, sha):
+        """69 unless the change still goes into this branch, at this head."""
+        change = self.adapter.read('aim', number)
+        if change['target_branch'] != target:
+            raise self.forge.ForgeError(self.forge.REFUSED, f'!{number} goes into {change["target_branch"]}, not into {target}', {'reason': 'not_ready', 'cause': 'target'})
+        if change['sha'] != sha:
+            raise self.forge.ForgeError(self.forge.REFUSED, f'the head is now {change["sha"]}', {'reason': 'head_moved'})
+
+    @contextmanager
+    def merging(self, claim, args):
+        """Around change merge: the lock of the issue and that of the target are both ours when it is sent."""
+        held = self.merge_lock(claim)
+        taken = held[1]['claim'] if held else {}
+        if (taken.get('mr_iid'), taken.get('reviewed_head')) != (args.number, args.sha):
+            self.refuse(f'!{args.number} at {args.sha} has no merge lock: only super-board-merge-gate.sh merges. Nothing was sent')
+        with self.locks.owned(held[0]):
+            pass
+        self.aims(args.number, taken['target'], args.sha)
+        with self.using(claim['handle'], held[0]):
+            try:
+                yield
+            except self.forge.ForgeError as problem:
+                if not self.sent:  # the gate may give the merge lock back then
+                    problem.data = {**(problem.data or {}), 'sent': False}
+                raise
 
     # ── what the next machine needs ─────────────────────────────────────
     def claim_checkpoint(self, args):
@@ -292,6 +361,7 @@ class Owner:
     def claim_release(self, args):
         claim = self.mine()
         if self.locks.open(claim['handle'])[1]['state'] != 'RELEASED':
+            self.merge_settled(claim)
             with self.using(claim['handle']):
                 self.leave(claim['iid'])
         return self.locks.release(claim['handle'])
@@ -300,6 +370,7 @@ class Owner:
         claim = self.mine()
         if self.locks.open(claim['handle'])[1]['state'] == 'RELEASED':
             return self.locks.release(claim['handle'])
+        self.merge_settled(claim)
         if args.column not in self.adapter.read('columns'):
             self.refuse(f'this board has no column named {args.column}')
         with self.using(claim['handle']):

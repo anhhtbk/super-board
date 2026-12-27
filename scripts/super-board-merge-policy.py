@@ -27,6 +27,9 @@ Rules, from references/config-schema.json → merge_policy / migrations:
   unset → everything waits for a human; an explicit "auto" merges as usual.
   Read from config only (no host detection). No `host` key → the Claude
   default ("auto"), so configs written before the key existed do not change.
+- distributed.enabled (several machines share the board): merge_policy.default
+  unset → everything waits for a human, and no migration runs by itself: what
+  would run for an allowed env is listed under needs_you instead.
 - merge_policy.auto_max_lines (default 400; 0 = no cap): changed lines
   (additions + deletions) above it → human ("big PR — please review"). Files
   matching merge_policy.size_exclude (default: lockfiles, generated output,
@@ -135,10 +138,14 @@ def main() -> int:
     policy = cfg.get("merge_policy") or {}
     human = []
     host = cfg.get("host")
+    shared = (cfg.get("distributed") or {}).get("enabled") is True
     if (policy.get("default") or "auto") == "human":
         human.append({"category": "default", "why": "merge_policy.default is \"human\""})
     elif not policy.get("default") and host not in (None, "claude"):
         human.append({"category": "default", "why": f"host {host}: auto-merge not turned on "
+                      "(set merge_policy.default to \"auto\")"})
+    elif not policy.get("default") and shared:
+        human.append({"category": "default", "why": "several machines share this board: auto-merge not turned on "
                       "(set merge_policy.default to \"auto\")"})
     mig = cfg.get("migrations") or {}
     globs = mig.get("globs") or DEFAULT_MIGRATION_GLOBS
@@ -186,7 +193,9 @@ def main() -> int:
         cmds = mig.get("commands") or {}
         for env in allowed:
             cmd = (cmds.get(env) or "").strip()
-            if cmd and cmd != "-":
+            if cmd and cmd != "-" and shared:
+                needs.append(f"{cmd}   # {env}: several machines share this board, so no migration runs by itself")
+            elif cmd and cmd != "-":
                 run.append({"env": env, "cmd": cmd})
             elif env == target and not cmd:
                 needs.append(f"<your {env} migrate command>   # {env}: allowed, but migrations.commands.{env} is not set")

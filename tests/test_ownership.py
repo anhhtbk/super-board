@@ -219,6 +219,8 @@ class Holding(Claimed):
 
     def test_a_merge_the_lock_stopped_is_not_taken_for_an_answer_of_gitlab(self):
         self.update(5, 'changes', draft=False)
+        self.a.data('claim', 'merge', '5', '--head', 'a' * 40, '--owner', self.a.session.process.pid, config=self.claimed)
+        self.calls()
         self.fault({'match': f'GET projects/{quote(PROJECT, safe="")} ', 'run': ['rm', '-f', self.a.handle(self.claimed)]})
         result = self.a.forge('change', 'merge', '5', '--sha', 'a' * 40, config=self.claimed)
         self.assertExit(66, result)
