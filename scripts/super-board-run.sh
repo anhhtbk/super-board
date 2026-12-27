@@ -93,6 +93,13 @@ WORKER_BACKEND=$(jq -r '.worker_backend // "workflow"' "$CONFIG_PATH")
 NO_PROGRESS_CYCLES=$(jq -r '.no_progress_cycles // 6' "$CONFIG_PATH")
 MAX_DISPATCHES=$(jq -r '.max_dispatches // 0' "$CONFIG_PATH")
 
+# Its workers hold no lock, so on a shared board two machines could take one card.
+if [ "$(jq -r '.distributed.enabled? // false' "$CONFIG_PATH")" = "true" ]; then
+  echo "🛑 board '${CONFIG_SLUG}' has distributed on, and claude-p workers hold no lock. Nothing was claimed." >&2
+  echo "    Run it in a Claude Code session: /super-board run ${CONFIG_SLUG}" >&2
+  exit 78
+fi
+
 # Workflow is the default backend (v1.6.0). This legacy dispatcher only runs
 # when the config opts in explicitly — never by accident or stale habit.
 if [ "$WORKER_BACKEND" != "claude-p" ]; then

@@ -25,6 +25,8 @@
 # Usage: super-board-host.sh [--config <config.json>]
 #        prints `claude`, `codex` or `opencode`, exit 0
 #        exit 65   no sign: nothing on stdout, how to choose on stderr
+#        exit 78   the config has distributed on and the host is not claude: only the Claude
+#                  workflow holds the locks of a shared board
 #        exit 64   SUPER_BOARD_HOST or config `host` is not one of the three
 # SUPER_BOARD_HOST=claude|codex|opencode forces the answer (tests, or a host the check
 # misreads).
@@ -37,21 +39,29 @@ case "${1:-}" in
   *) echo "usage: super-board-host.sh [--config <config.json>]" >&2; exit 64 ;;
 esac
 
+answer() {
+  if [ "$1" != claude ] && [ -f "$config" ] && [ "$(jq -r '.distributed.enabled? // false' "$config" 2>/dev/null)" = true ]; then
+    echo "super-board-host.sh: this board has distributed on, and $1 holds no lock. Run it in a Claude Code session: /super-board run" >&2
+    exit 78
+  fi
+  echo "$1"
+}
+
 case "${SUPER_BOARD_HOST:-}" in
-  claude|codex|opencode) echo "$SUPER_BOARD_HOST"; exit 0 ;;
+  claude|codex|opencode) answer "$SUPER_BOARD_HOST"; exit 0 ;;
   '') ;;
   *) echo "super-board-host.sh: SUPER_BOARD_HOST must be claude, codex or opencode" >&2; exit 64 ;;
 esac
 
 if [ -n "${CODEX_THREAD_ID:-}" ] || [ -n "${CODEX_SESSION_ID:-}" ]; then
-  echo codex
+  answer codex
 elif [ -n "${OPENCODE:-}" ]; then
-  echo opencode
+  answer opencode
 elif [ -n "${CLAUDECODE:-}" ]; then
-  echo claude
+  answer claude
 elif saved=$( [ -f "$config" ] && jq -r '.host // empty' "$config" 2>/dev/null ) && [ -n "$saved" ]; then
   case "$saved" in
-    claude|codex|opencode) echo "$saved" ;;
+    claude|codex|opencode) answer "$saved" ;;
     *) echo "super-board-host.sh: config host must be claude, codex or opencode, got '$saved'" >&2; exit 64 ;;
   esac
 else

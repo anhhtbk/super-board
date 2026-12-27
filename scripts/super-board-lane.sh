@@ -110,6 +110,8 @@ try:
     card = json.loads(args.card if args.card.lstrip().startswith('{') else Path(args.card).read_text())
     if not isinstance(config, dict) or not isinstance(card, dict):
         raise ValueError('config/card must be objects')
+    if (config.get('distributed') or {}).get('enabled') is True:
+        fail(f'This board has distributed on, and {backend.label} lanes hold no lock. Nothing was started. Run it in a Claude Code session: /super-board run', 78)
     if type(card.get('number')) is not int or card['number'] < 1 or not isinstance(card.get('status'), str):
         raise ValueError('card needs a positive issue number and status')
     configured = config.get(backend.name, {}).get('model') if config.get(backend.name) else None

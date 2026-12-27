@@ -39,6 +39,9 @@ try:
     cards = json.loads(args.cards if args.cards.lstrip().startswith('[') else Path(args.cards).read_text())
     if not isinstance(config, dict) or not isinstance(cards, list):
         raise ValueError('config must be an object; cards must be an array')
+    if (config.get('distributed') or {}).get('enabled') is True:
+        print('This board has distributed on, and Codex lanes hold no lock. Nothing was started. Run it in a Claude Code session: /super-board run', file=sys.stderr)
+        sys.exit(78)
     numbers = set()
     for card in cards:
         if (not isinstance(card, dict) or type(card.get('number')) is not int or card['number'] < 1
