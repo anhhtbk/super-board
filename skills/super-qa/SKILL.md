@@ -646,6 +646,7 @@ When invoked by super-board (env `SUPER_BOARD_RUN=1` or invocation contains "sup
 ### State protocol (same as super-build)
 - Read from issue + PR comments + PR review threads.
 - Respect handed-down worktree + branch.
+- **Shared board** (`distributed.enabled: true`): the config you were given is this card's claim. Use it for every command. `help --lane qa` then lists `claim stage` and `claim checkpoint`, and what a lock's answers mean.
 - After pushing tests, evidence or fixes to a PR, refresh [PR author notes](../super-board/references/pr-author-notes.md) before the handoff. Keep file summaries current and explain critical changed sections on the PR.
 
 ### Card types

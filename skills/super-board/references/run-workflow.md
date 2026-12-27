@@ -8,6 +8,9 @@ workers. Lane lifecycles, branch/PR model, comment cadence, Block
 templates, halt gates, and done conditions are all inherited from `run.md`
 unchanged.
 
+**The config has `distributed.enabled: true`?** Then other machines run this board too: read
+[Shared board](#shared-board) first. It replaces the steps it names. Without it, skip that section.
+
 ## Codex runs
 
 `/super-board run --codex` uses headless Codex for every lane of every wave,
@@ -307,6 +310,64 @@ skill automatically using the helper's scoped brief; check its actual diff befor
 accepting automatic edits. An unavailable skill/host or an ineligible receipt is
 reported as skipped and does not change the completed product work.
 
+## Shared board
+
+Only when the config has `distributed.enabled: true`: several machines, each with its own bot, run one
+GitLab board. A lock per card in the remote keeps them apart; the forge module takes, checks and
+beats it. Everything above holds, except for the steps below. Two configs are in play:
+
+- **the board's config**: the planner, `super-board-wave-claim.py`, and your own writes between waves.
+- **a card's claim config**: `config` on each card that `take` returns. Only that card's lanes use it.
+
+| Step above | On a shared board |
+|---|---|
+| Codex runs, usage fallback | Neither: a Codex or `claude -p` lane holds no lock, and its scripts exit 78. `super-board-host.sh --config` exits 78 → halt before any claim. At a usage pause, only wait |
+| Precondition 3, worktrees | A worktree of a card in `locked` or `person` is not yours to remove |
+| Precondition 6, crash sweep | **Skip it.** An assignee may be another machine's bot. NEVER run `issue claim` or `issue release`, and never take a bot off a card because no process of it runs here |
+| 2 · Plan | The planner also prints `locked`: cards other machines hold. Report them; touch none |
+| 2 · Sweep, resume, refreshApproval, flag, stranded | Same writes, with the board's config: each takes that card's lock for the moment of the write. Exit 11 → another machine has it: skip the card and report it. `stranded` holds only cards nobody has locked |
+| 3 · Claim | `take`, below |
+| 4 · Launch | `cards` = the cards of `take`, with `config`, `claim_id` and `resume` untouched, plus the hydrated bodies |
+| 5 · Reconcile, release | `finish`, below |
+| Stop | `stop`, below |
+
+**Take.** Save the planner's output to a file and run
+`python3 .claude/bin/super-board-wave-claim.py take --config <config-path> --cards <plan.json> --run <uuid>`
+(leave `--run` out in the first wave; use the `run` it prints from then on). It claims cards in the
+plan's order until this machine's `max_workers` slots are full.
+
+- `cards` → launch them. Nothing else gets a lane.
+- `skipped` → another machine has the card, or it changed since the plan. Report it. It is no failed
+  wave: it counts neither for `rebuild_cap` nor for the 3-waves gate.
+- `person` → work a person has to look at first. Move the card to Blocked with the Block template
+  (🙋, `reason` as it stands). When the person agrees with the commit, the next take gets
+  `--accept <N>=<sha>`. For a `refreshApproval` card you moved to Review, give the changed head the
+  same way: the Reviewer looks at it.
+- `unknown` → nobody could verify the claim. It keeps its lock; report the reason.
+- No cards, and this run holds none → report what was skipped and end the run. Do not plan again in a loop.
+- Exit 66 or 69 → nothing may be dispatched; what was claimed is given back. Show `reason` and stop.
+- Exit 79 → the run halted, as above.
+
+**Finish.** The wave hands each card over when its lanes end; `lock` in the summary says how that went.
+Then run `python3 .claude/bin/super-board-wave-claim.py finish --config <config-path> --run <uuid>`
+once per wave, in place of `issue release`: it ends what is left, and is safe to repeat.
+Do not run it when the wave halted: every claim stays. Report each card that is not `released`:
+
+- `kept` → its work is not saved yet, often a dirty worktree. Name the worktree and the reason. A person
+  commits or discards there, then `finish` runs again. The card keeps its lock and its slot until then.
+- `lost` or `unknown`, and any card with status `lock-lost` → only that card stopped. Leave its worktree,
+  branch and column alone, and do not count the card as failed. The other cards go on.
+
+**A lock's no is not a halt.** Exit 79 with `"state": "LOST"` or `"UNKNOWN"` on stdout stops that card.
+Exit 79 without a `state`, or a failing `run check`, stops the run.
+
+**Stop.** End the workflow (TaskStop), then `bash .claude/bin/super-board-stop.sh <slug> --run <uuid>`. It ends
+only this run's own processes in this clone, waits for a write under way, saves the work and hands
+each card over. Remove `workflow-wave.lock`. To go on, run again, on any machine: `take` continues on the
+same branch and merge request.
+
+**Git.** Name the branch in every fetch (`git fetch origin <branch>`): a plain one copies all the locks.
+
 ## Stop / resume
 
 - Stop: `x` on the run in `/workflows` (or TaskStop), then release assignees
@@ -343,11 +404,13 @@ don't stall on prompts:
     "Bash(.claude/bin/super-board-forge.py change note:*)", "Bash(.claude/bin/super-board-forge.py change resolve:*)",
     "Bash(.claude/bin/super-board-forge.py change create:*)", "Bash(.claude/bin/super-board-forge.py change ready:*)",
     "Bash(.claude/bin/super-board-forge.py change push:*)",
+    "Bash(.claude/bin/super-board-forge.py claim stage:*)", "Bash(.claude/bin/super-board-forge.py claim checkpoint:*)",
     "Bash(git worktree:*)",
     "Bash(git checkout:*)", "Bash(git add:*)", "Bash(git commit:*)",
     "Bash(git pull:*)", "Bash(git fetch:*)", "Bash(git blame:*)",
     "Bash(mkdir:*)", "Bash(pgrep:*)", "Bash(node --check:*)",
     "Bash(bash .claude/bin/super-board-wave-plan.sh:*)",
+    "Bash(python3 .claude/bin/super-board-wave-claim.py:*)",
     "Bash(bash .claude/bin/super-board-preflight.sh:*)",
     "Bash(python3 .claude/bin/super-board-verification-ready.py:*)",
     "Bash(python3 .claude/bin/super-board-skills-ready.py:*)",

@@ -124,6 +124,10 @@ report and any test diff.
 
 A live site with no repo is not a board. `/super-qa <url>` tests it on its own.
 
+**Shared board** (`distributed.enabled: true`): same lanes and labels. Where this file says claim,
+release, sweep or stranded, [run-workflow.md → Shared board](run-workflow.md#shared-board) says what
+to do instead. A lane gets its card's own config and gives it to every command.
+
 ## Dispatch allocation model — one worker per lane, not per backlog
 
 `super-board run` allocates headless Claude capacity by **lane**, not by how many cards are stacked in one column.

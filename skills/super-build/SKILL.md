@@ -45,7 +45,7 @@ Before reading the board:
 - Confirm `.claude/bin/super-board-forge.py auth status` works (exit 66: not logged in) and the repo remote points at the expected repo.
 - Confirm `jq`, `git`, and `claude` are available.
 - Resolve and print `BUILD_LOOP_OWNER` and `BUILD_LOOP_PROJECT`.
-- Run `git fetch origin` and identify the base branch from the current checkout; do **not** assume `main`.
+- Run `git fetch origin` and identify the base branch from the current checkout; do **not** assume `main`. On a shared board (`distributed.enabled`) name the branch: `git fetch origin <base>`.
 
 ### 1. Read the source column
 
@@ -239,6 +239,7 @@ When invoked by super-board (env `SUPER_BOARD_RUN=1` set by the runner, or invoc
 - Read context from: issue body + ALL issue comments + linked PR description + PR comments + PR review threads. NEVER from local state files for inter-lane coordination.
 - Respect the worktree path super-board hands you (typically `.claude/worktrees/issue-<N>-build/`). Don't create your own.
 - Respect the single branch super-board hands you (`issue-<N>-<slug>`). Don't create alternate branches.
+- **Shared board** (`distributed.enabled: true`): the config you were given is this card's claim. Use it for every command. `help --lane build` then lists `claim stage` and `claim checkpoint`, and what a lock's answers mean.
 
 ### Lifecycle (Builder, first pass)
 Follow spec `.claude/skills/super-board/references/run.md` → Builder (first pass). Summary:

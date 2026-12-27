@@ -295,6 +295,7 @@ When invoked by super-board (env `SUPER_BOARD_RUN=1` or invocation contains "sup
 - Read from issue + PR comments + PR review threads.
 - **Forge calls** — every read and write goes through `.claude/bin/super-board-forge.py <verb> … --config <cfg>`, never the forge's own CLI. `help --lane review --config <cfg>` prints this lane's verbs and exit codes; every "move card" is `card move <N> <Status>`. Budget: [rate-limit-etiquette.md](../super-board/references/rate-limit-etiquette.md).
 - Respect handed-down worktree at `.claude/worktrees/issue-<N>-review/` and branch `issue-<N>-<slug>`.
+- **Shared board** (`distributed.enabled: true`): the config you were given is this card's claim. Use it for every command. `help --lane review` then lists `claim stage` and `claim checkpoint`, and what a lock's answers mean.
 
 ### Two card types
 - **Built card (`feature`, `bug`, no label):** review the diff (code + tests).

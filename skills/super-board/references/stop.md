@@ -6,6 +6,11 @@
 
 Tears down an in-flight `super-board run` cleanly: posts a "stopped here" comment on every claimed issue + PR, releases the assignee mutex, kills workers + dispatcher, removes lock files. **Run = resume**, so the next `super-board run` picks up where stop left off.
 
+**Shared board** (`distributed.enabled: true`): stop the workflow first (TaskStop), then run the same script
+with `--run <uuid>`. It ends only what this run holds in this clone and hands each card over; it never
+looks for other processes, and another machine's cards are not touched. What follows is for a board
+of one machine. The result and what to report: [run-workflow.md → Shared board](run-workflow.md#shared-board).
+
 ## Intro shown when stop runs
 
 ```
