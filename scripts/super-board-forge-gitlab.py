@@ -1317,9 +1317,13 @@ until then. If your host ends a command sooner, run the gate in the background, 
                 'url': change['web_url'], 'state': status, 'labels': names(change['labels']), 'headRefName': change['source_branch'],
                 'headRefOid': change['sha'], 'baseRefName': change['target_branch'], 'mergeCommit': {'oid': merged} if status == 'MERGED' else None}
 
+    def links(self, text):
+        """The issues a description names as its own, done or in part."""
+        return body_links(text, self.url, self.board.repo(), LINKS)
+
     def ties(self, change):
         """What ties a change to an issue: its branch, whose project that is in, and the issues it is linked to."""
-        issues = body_links(change['description'] or '', self.url, self.board.repo(), LINKS)
+        issues = self.links(change['description'] or '')
         # That list is empty for another target than the default branch, and for a few seconds after opening.
         issues |= {issue['iid'] for issue in self.many(f'{self.path()}/merge_requests/{change["iid"]}/closes_issues') if issue['project_id'] == change['project_id']}
         return {'number': change['iid'], 'branch': change['source_branch'], 'sha': change['sha'], 'issues': sorted(issues)}

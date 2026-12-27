@@ -43,6 +43,8 @@ class Refused(OwnerCase):
                 self.assertIn('INVALID', result.stdout)
                 self.assertEqual((self.written(), self.changed(), self.refs()), ([], [], {}))
         self.assertFalse(self.a.halt.exists())
+        self.has(changes=[change(5, description='Text', sha='a' * 40)])
+        self.assertIn('Text', self.a.forge('change', 'body', '5', config=False).stdout, 'this form of it reads')
 
 
 class Taking(OwnerCase):
@@ -211,6 +213,25 @@ class Holding(OwnerCase):
         self.assertExit(79, self.a.forge('card', 'move', '101', 'Building', config=self.claimed), 'LOST')
         self.assertEqual(len(self.written()), 1)
         self.assertFalse(self.a.halt.exists())
+
+    def test_a_branch_or_change_that_is_not_the_claims_is_refused(self):
+        state = self.now()
+        state['changes'] += [change(7, source_branch='feature', description='Closes #101'), change(8, source_branch='issue-101-export', source=99, description='Closes #101'),
+                             change(9, source_branch='issue-101-old', description='Closes #102')]
+        self.gitlab(state)
+        (self.root / 'other.md').write_text('Closes #102\n')
+        self.calls()
+        for name, verb in {'no link to the issue': 'change body 5 --body-file other.md', 'a branch without an issue': 'change comment 7 --body x', 'a fork': 'change comment 8 --body x',
+                           'linked to another issue': 'change comment 9 --body x', 'opened from the branch of another issue': 'change create --title X --body-file b.md --head issue-102-other',
+                           'opened without a link': 'change create --title X --body-file other.md', 'the issue has one already': 'change create --title X --body-file b.md',
+                           'branches of two issues': 'change prune issue-101-export issue-102-other', 'a branch of nobody': 'change prune feature'}.items():
+            with self.subTest(name):
+                self.assertExit(66, self.a.forge(*verb.split(), config=self.claimed))
+        for branch in ('feature', 'refine/x', 'issue-102-other', 'issue-1010-x'):
+            with self.subTest(branch):
+                self.git('checkout', '-q', '-B', branch, cwd=self.root)
+                self.assertExit(66, self.a.forge('change', 'push', config=self.claimed))
+        self.assertEqual((self.written(), list(self.refs())), ([], [PREFIX + 'issue-101']))
 
 
 if __name__ == '__main__':

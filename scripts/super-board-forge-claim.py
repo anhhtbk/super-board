@@ -68,7 +68,8 @@ class Owner:
     @contextmanager
     def writing(self, verb, args):
         """Around one verb: find the claim its writes need, or stop before anything is sent."""
-        what = self.forge.WRITES[verb]
+        # The same verb reads a description and writes it.
+        what = None if verb == 'change body' and args.body_file is None else self.forge.WRITES[verb]
         if what and what != 'operator' and self.board.config_file is None:
             self.refuse(f'{verb} needs --config with the config of a claim; several machines share this board, so none is picked for you. Nothing was sent')
         if what in (None, 'claim'):
@@ -77,8 +78,38 @@ class Owner:
         claim = self.claim()
         with self.locks.owned(claim['handle']):
             pass  # a verb that finds nothing to write tells its lane too that the claim is over
+        number = None if what == 'new' else self.touches(verb, args)
+        if number not in (None, claim['iid']):
+            self.refuse(f'{verb} is for #{number} and the claim for #{claim["iid"]}. Nothing was sent')
         with self.using(claim['handle']):
             yield
+
+    def touches(self, verb, args):
+        """The issue a verb writes to. A change and a branch belong to the one their branch is named for."""
+        what = self.forge.WRITES[verb]
+        if what == 'issue':
+            return args.number
+        if what == 'change':
+            number = self.adapter.read('tie', args.number)
+            if number is None:
+                self.refuse(f'!{args.number} is not a change of an issue: its branch is not issue-<N>-... of this project, or it is not linked to that issue. Nothing was sent')
+            if verb == 'change body':
+                self.linked(args.body_file, number)
+            return number
+        branches = args.branches if verb == 'change prune' else [getattr(args, 'head', None) or self.forge.git('symbolic-ref', '-q', '--short', 'HEAD', cwd=getattr(args, 'worktree', None))]
+        numbers = {self.issue_of(re.sub(r'^(?:refs/)?heads/', '', branch)) for branch in branches}
+        if len(numbers) > 1 or None in numbers:
+            self.refuse(f'{", ".join(branches) or "a detached HEAD"}: not the branch of one issue, issue-<N>-... Nothing was sent')
+        [number] = numbers
+        if verb == 'change create':
+            self.linked(args.body_file, number)
+            if there := self.change_of(number):
+                self.refuse(f'#{number} has !{there["number"]} already; work on that one. Nothing was sent')
+        return number
+
+    def linked(self, path, number):
+        if number not in self.adapter.links(self.adapter.text_of(path)):
+            self.refuse(f'the description has to name #{number}: Closes #{number}, or Refs #{number} for a part of it. Nothing was sent')
 
     def claim(self):
         """The claim of the config this command was given, or None. It has to be the one its lock was taken for."""
