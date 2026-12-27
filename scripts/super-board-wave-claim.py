@@ -13,7 +13,16 @@ take    Walks the plan's cards in its order and claims each, until this machine'
         resume of a card: the branch, commit and change to go on with, fetched already; null when
         nobody began it. --accept: a person has looked at this commit of #n, so go on from it.
 
-Exit: 0, also when no card was free · 64 usage · 66 or 69 nothing may be dispatched, and what was
+    super-board-wave-claim.py finish --config <claim config>
+    super-board-wave-claim.py finish --config <board> --run <uuid>
+
+finish  Ends one card, or all this run still holds: pushes what is committed, removes the card's
+        clean worktrees, writes a checkpoint, puts a card in Building back to Ready, takes the bot
+        off it and unlocks it. A card that is done is only let go. Prints {cards: [{number, lock:
+        released|kept|lost, column, worktrees, reason}]}. kept: the work could not be saved, or
+        nobody could verify that it was; its lock and worktree stay. Safe to repeat.
+
+Exit: 0, also when no card was free or a lock was kept · 64 usage · 66 or 69 nothing may be dispatched, and what was
 claimed is given back · 79 the run halted.
 """
 from __future__ import annotations
@@ -22,6 +31,7 @@ import argparse
 import importlib.util
 import json
 from pathlib import Path
+import re
 import sys
 import uuid
 
@@ -29,6 +39,10 @@ sys.dont_write_bytecode = True
 found = importlib.util.spec_from_file_location('super_board_forge', Path(__file__).resolve().with_name('super-board-forge.py'))
 forge = importlib.util.module_from_spec(found)
 found.loader.exec_module(forge)
+
+
+# What a card waits for, when no lane has said it better.
+NEXT = {'Ready': 'build', 'QA': 'qa', 'Review': 'review', 'Blocked': 'a person has to act first'}
 
 
 def state_of(problem):
@@ -57,6 +71,82 @@ class Wave:
     def here(self):
         """The issues this clone holds and still keeps alive."""
         return [row for row in self.locks.local() if row['name'].startswith('issue-') and row['supervised']]
+
+    # ── finish ──────────────────────────────────────────────────────────
+    def finish(self):
+        """One card by its claim's config, or all that this run still holds."""
+        claim = self.adapter.board.config.get('claim')
+        if claim:
+            return {'cards': [self.end(claim['handle'], self.args.config)]}
+        if not self.args.run:
+            raise forge.ForgeError(forge.USAGE, 'finish needs the config of a claim, or the board and --run')
+        return {'cards': [self.end(row['handle'], self.config_of(row)) for row in self.of_run(self.args.run)]}
+
+    def of_run(self, run):
+        return [row for row in self.locks.local() if row['name'].startswith('issue-') and row['claim']['run_id'] == run]
+
+    def config_of(self, row):
+        return str(self.locks.folder.parent / 'claims' / f'{row["name"]}.{row["claim"]["claim_id"]}.json')
+
+    def end(self, handle, config):
+        """Save the work, hand the card over, unlock. Whatever cannot be saved or verified keeps the lock."""
+        saved = self.locks.open(handle)[1]
+        claim, number = saved['claim'], saved['claim']['iid']
+        row = {'number': number, 'lock': 'released', 'column': None, 'worktrees': [], 'reason': ''}
+        if saved['state'] == 'RELEASED':
+            return row
+        trees = []
+        try:
+            with self.locks.owned(handle):
+                pass
+            now = self.adapter.read('now', number)
+            row['column'] = 'Ready' if now['column'] == 'Building' else now['column']
+            trees = self.worktrees(number)
+            over = now['state'] != 'OPEN' or now['column'] == 'Done'
+            self.save_work(number, trees, config, over)
+            for tree in trees:
+                forge.git('worktree', 'remove', tree['path'])
+            if over:
+                forge.call('claim', 'release', '--config', config)
+            else:
+                said = self.adapter.owner.checkpoint(number) or {}
+                said = said if said.get('claim_id') == claim['claim_id'] else {}
+                words = ('--tests', said.get('tests', ''), '--next', said.get('next') or NEXT.get(row['column'], 'look at the card'))
+                if row['column']:
+                    forge.call('claim', 'yield', '--column', row['column'], *words, '--config', config)
+                else:  # a person took it off the board, and off it stays
+                    forge.call('claim', 'checkpoint', *words, '--config', config)
+                    forge.call('claim', 'release', '--config', config)
+        except forge.ForgeError as problem:
+            if problem.code == forge.HALTED and not state_of(problem):
+                raise
+            row.update(lock='lost' if state_of(problem) == 'LOST' else 'kept', reason=str(problem))
+        row['worktrees'] = [tree['path'] for tree in trees if Path(tree['path']).exists()]
+        return row
+
+    def save_work(self, number, trees, config, over):
+        """Every commit of the card is on the remote, or on another branch, before its folders go."""
+        for tree in trees:
+            if forge.git('status', '--porcelain', cwd=tree['path']) or not forge.git('rev-parse', 'HEAD', cwd=tree['path']):
+                raise forge.ForgeError(forge.REFUSED, f'{tree["path"]} has work that is not committed')
+        there = {} if over else self.branches(number)
+        for tree in trees:
+            if not tree['branch']:
+                if not forge.git('for-each-ref', '--count=1', '--contains', tree['head']):
+                    raise forge.ForgeError(forge.REFUSED, f'{tree["path"]} has commits that are on no branch')
+            elif not over and there.get(tree['branch']) != tree['head'] and forge.git('rev-list', '--count', tree['head'], '--not', '--remotes=origin') != '0':
+                forge.call('change', 'push', '--worktree', tree['path'], '--config', config)
+
+    def worktrees(self, number):
+        """The board's worktrees of an issue in this clone: [{path, head, branch}]. Never the checkout itself."""
+        home, trees = self.locks.folder.parent.parent.parent / '.claude/worktrees', []
+        for block in forge.git('worktree', 'list', '--porcelain').split('\n\n'):
+            said = dict(line.partition(' ')[::2] for line in block.splitlines())
+            path, branch = Path(said.get('worktree', '/')), said.get('branch', '').removeprefix('refs/heads/')
+            named = re.fullmatch(rf'issue-{number}(?:-.*)?', path.name)
+            if home in path.parents and path.exists() and (named or self.adapter.owner.issue_of(branch) == number):
+                trees.append({'path': str(path), 'head': said.get('HEAD'), 'branch': branch})
+        return trees
 
     # ── take ────────────────────────────────────────────────────────────
     def take(self):
@@ -155,14 +245,22 @@ class Wave:
         raise forge.ForgeError(problem.code, str(problem), {'run': wave['run'], 'state': state_of(problem), 'reason': str(problem), 'returned': returned, 'kept': kept})
 
 
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(forge.USAGE, f'[wave] {self.prog}: {message}\n')
+
+
 def main(argv):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
+    parser = Parser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     verbs = parser.add_subparsers(dest='verb', required=True)
     take = verbs.add_parser('take', allow_abbrev=False)
     take.add_argument('--config', required=True)
     take.add_argument('--cards', required=True)
     take.add_argument('--run', type=forge.run_id)
     take.add_argument('--accept', type=accepted, action='append', default=[], metavar='N=SHA')
+    finish = verbs.add_parser('finish', allow_abbrev=False)
+    finish.add_argument('--config', required=True)
+    finish.add_argument('--run', type=forge.run_id)
     args = parser.parse_args(argv)
     try:
         said = getattr(Wave(args), args.verb)()

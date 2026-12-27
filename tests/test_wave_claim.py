@@ -204,5 +204,82 @@ class Continue(WaveCase):
         self.assertIn('issue-101-again', wave['person'][0]['reason'])
 
 
+class Finish(WaveCase):
+    """The end of a card on this machine: the next one, here or elsewhere, finds everything on the remote."""
+
+    def setUp(self):
+        super().setUp()
+        self.git('commit', '-q', '--allow-empty', '-m', 'base', cwd=self.root)
+        self.has(*(issue(number, f'Card {number}', labels=['status::ready'], description=FREE) for number in (101, 102)))
+        self.wave_a = self.claimed(self.a, (101, 'Ready'), (102, 'Ready'))
+        self.config_of = {card['number']: card['config'] for card in self.wave_a['cards']}
+        self.tree = self.root / '.claude/worktrees/issue-101-build'
+        self.git('worktree', 'add', '-q', '-b', 'issue-101-export', self.tree, cwd=self.root)
+        self.calls()
+
+    def work(self, words='one', send=True):
+        if send:
+            self.branch(self.a, 'issue-101-export', words, self.tree)
+        else:
+            self.git('commit', '-q', '--allow-empty', '-m', words, cwd=self.tree)
+
+    def finish(self, number=101, code=0):
+        [row] = self.said(code, self.wave(self.a, 'finish', config=self.config_of[number]))['cards']
+        return row
+
+    def in_column(self, name, **more):
+        self.update(101, labels=[f'status::{name}'], **more)
+
+    def test_a_card_that_moved_on_is_saved_unassigned_and_unlocked(self):
+        self.work()
+        self.in_column('qa')
+        self.a.data('claim', 'checkpoint', '--tests', '3 passed', '--next', 'qa: look at the export', config=self.config_of[101])
+        row = self.finish()
+        self.assertEqual((row['number'], row['lock'], row['column'], row['worktrees']), (101, 'released', 'QA', []))
+        self.assertEqual((self.issue()['labels'], self.issue()['assignees'], list(self.locked())), (['status::qa'], [], [102]))
+        self.assertFalse(self.tree.exists())
+        [card] = self.claimed(self.second(), (101, 'QA'))['cards']
+        self.assertEqual((card['resume']['sha'], card['resume']['next'], card['resume']['tests']), (self.git('--git-dir', self.bare, 'rev-parse', 'issue-101-export'), 'qa: look at the export', '3 passed'))
+        self.assertEqual(self.finish()['lock'], 'released', 'asked again it changes nothing')
+        self.assertEqual(self.issue()['assignees'], ['robot2'])
+
+    def test_a_stop_in_building_goes_back_to_ready_and_blocked_waits_without_a_lock(self):
+        self.work(send=False)
+        self.in_column('building')
+        row = self.finish()
+        self.assertEqual((row['lock'], row['column'], self.issue()['labels']), ('released', 'Ready', ['status::ready']))
+        self.assertIn('refs/heads/issue-101-export', self.refs(), 'the last commits were pushed')
+        self.update(102, labels=['status::blocked'])
+        self.assertEqual((self.finish(102)['column'], self.issue(102)['labels'], self.locked()), ('Blocked', ['status::blocked'], {}))
+
+    def test_a_card_that_is_done_is_only_let_go(self):
+        self.work()
+        self.in_column('done', state='closed')
+        self.git('--git-dir', self.bare, 'update-ref', '-d', 'refs/heads/issue-101-export')
+        self.assertEqual((self.finish()['lock'], self.issue()['assignees'], self.issue()['notes'], self.issue()['labels']), ('released', [], [], ['status::done']))
+
+    def test_work_that_is_not_saved_keeps_its_lock(self):
+        (self.tree / 'new.txt').write_text('half done')
+        row = self.finish()
+        self.assertEqual((row['lock'], row['worktrees']), ('kept', [str(self.tree)]))
+        self.assertIn('not committed', row['reason'])
+        self.assertEqual((self.written(), sorted(self.locked()), self.tree.exists()), ([], [101, 102], True))
+
+    def test_a_lock_that_is_lost_leaves_everything_as_it_is(self):
+        self.work()
+        self.lose()
+        row = self.finish()
+        self.assertEqual((row['lock'], self.written(), self.tree.exists()), ('lost', [], True))
+
+    def test_the_end_of_a_wave_gives_back_what_the_run_still_holds_and_no_other(self):
+        self.update(102, labels=['status::blocked'])
+        self.has(*self.now()['issues'], issue(103, 'Card 103', labels=['status::qa'], description=FREE))
+        other = self.a.data('claim', 'take', '103', '--run', new_id(), '--stage', 'qa', '--column', 'QA')
+        rows = self.said(0, self.wave(self.a, 'finish', '--run', self.wave_a['run']))['cards']
+        self.assertEqual({row['number']: (row['lock'], row['column']) for row in rows}, {101: ('released', 'Ready'), 102: ('released', 'Blocked')})
+        self.assertEqual(self.locked(), {103: other['claim_id']})
+        self.assertEqual(self.said(0, self.wave(self.a, 'finish', '--run', self.wave_a['run']))['cards'], [])
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
