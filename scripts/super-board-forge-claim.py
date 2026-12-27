@@ -10,11 +10,13 @@ card is written under a lock of its own, taken for that one write.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import json
 import os
 import re
 import subprocess
+import sys
+import uuid
 
 
 def session():
@@ -45,7 +47,7 @@ def attach(adapter):
 class Owner:
     def __init__(self, adapter, lock):
         self.adapter, self.board, self.forge, self.lock = adapter, adapter.board, adapter.forge, lock
-        self.known = None
+        self.known, self.sent = None, False
 
     @staticmethod
     def issue_of(branch):
@@ -76,13 +78,42 @@ class Owner:
             yield
             return
         claim = self.claim()
-        with self.locks.owned(claim['handle']):
-            pass  # a verb that finds nothing to write tells its lane too that the claim is over
+        if claim:
+            with self.locks.owned(claim['handle']):
+                pass  # a verb that finds nothing to write tells its lane too that the claim is over
         number = None if what == 'new' else self.touches(verb, args)
-        if number not in (None, claim['iid']):
-            self.refuse(f'{verb} is for #{number} and the claim for #{claim["iid"]}. Nothing was sent')
-        with self.using(claim['handle']):
+        if claim and number in (None, claim['iid']):
+            around = self.using(claim['handle'])
+        elif what == 'new':
+            self.locks.account  # looks who this machine is, and that its login is that bot
+            around = self.using(None)
+        elif verb in ('change create', 'change push'):
+            self.refuse(f'{verb} is for #{number} and needs the claim of that issue. Nothing was sent')
+        else:
+            around = self.visiting(number, claim)
+        with around:
             yield
+
+    @contextmanager
+    def visiting(self, number, claim):
+        """Write once to a card nobody here has claimed, under its own lock: one try, no wait, and given back at once.
+        When nobody knows what became of the write the lock stays, for a person to look at."""
+        locks = self.locks
+        stage = locks.open(claim['handle'])[1]['stage'] if claim else 'build'
+        handle = locks.acquire(locks.issue(number), run_id=claim['run_id'] if claim else str(uuid.uuid4()), stage=stage, owner_pid=os.getpid())
+        try:
+            with self.using(handle):
+                yield
+        except BaseException as problem:
+            if self.board.unsettled or self.sent and getattr(problem, 'code', None) in (None, self.forge.HALTED):
+                print(f'[forge] the lock of #{number} is kept: nobody knows what became of the write ({handle})', file=sys.stderr)
+            else:
+                locks.release(handle)
+            raise
+        try:
+            locks.release(handle)
+        except self.forge.ForgeError as problem:
+            print(f'[forge] #{number} was written, but its lock is not given back: {problem}', file=sys.stderr)
 
     def touches(self, verb, args):
         """The issue a verb writes to. A change and a branch belong to the one their branch is named for."""
@@ -126,8 +157,13 @@ class Owner:
 
     @contextmanager
     def using(self, handle):
-        """Check this lock around every single write of the block."""
-        before, self.board.sending = self.board.sending, lambda: self.locks.owned(handle)  # each write anew
+        """Check this lock around every single write of the block. None: there is none to check."""
+        @contextmanager
+        def one_write():
+            with self.locks.owned(handle) if handle else nullcontext():
+                self.sent = True
+                yield
+        before, self.board.sending, self.sent = self.board.sending, one_write, False
         try:
             yield
         finally:

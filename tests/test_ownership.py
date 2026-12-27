@@ -156,8 +156,8 @@ class Taking(OwnerCase):
         self.assertExit(11, self.take(machine=loser))
 
 
-class Holding(OwnerCase):
-    """Machine A has claimed #101, whose change is !5."""
+class Claimed(OwnerCase):
+    """Machine A has claimed #101, whose change is !5. Nobody has #102, whose change is !6."""
 
     def setUp(self):
         super().setUp()
@@ -170,6 +170,8 @@ class Holding(OwnerCase):
         (self.root / 'b.md').write_text('Closes #101\n')
         self.calls()
 
+
+class Holding(Claimed):
     def test_the_holder_writes_to_its_issue_its_branch_and_its_change(self):
         for verb in ('card move 101 Building', 'issue comment 101 --body x', 'issue label 101 --add bug', 'change push', 'change body 5 --body-file b.md',
                      'change comment 5 --body x', 'change ready 5', 'issue create --title New --body-file b.md'):
@@ -232,6 +234,55 @@ class Holding(OwnerCase):
                 self.git('checkout', '-q', '-B', branch, cwd=self.root)
                 self.assertExit(66, self.a.forge('change', 'push', config=self.claimed))
         self.assertEqual((self.written(), list(self.refs())), ([], [PREFIX + 'issue-101']))
+
+
+class AnotherCard(Claimed):
+    """A write to a card the caller has not claimed: decision 12 of the plan."""
+
+    def test_it_is_written_under_a_lock_of_its_own(self):
+        other, seen = PREFIX + 'issue-102', self.temp / 'seen'
+        self.fault({'match': 'notes', 'writes': True, 'run': ['/bin/sh', '-c', f'git --git-dir {shlex.quote(str(self.bare))} for-each-ref --format="%(refname)" >> {shlex.quote(str(seen))}']})
+        for name, config in {'beside a claim': self.claimed, 'without one': self.a.board}.items():
+            for verb in ('issue comment 102 --body x', 'change comment 6 --body x'):
+                with self.subTest(name, verb=verb):
+                    self.assertExit(0, self.a.forge(*verb.split(), config=config))
+                    self.assertEqual(len(self.written()), 1)
+                    self.assertIn(other, seen.read_text(), 'the lock was there at the moment of the write')
+                    self.assertEqual((self.changed(other), list(self.refs())), (['create', 'delete'], [PREFIX + 'issue-101']))
+                    self.server_log.unlink(), seen.unlink()
+
+    def test_a_card_somebody_works_on_is_skipped(self):
+        b = self.second()
+        b.data('claim', 'take', '102', '--run', new_id(), '--stage', 'qa', '--column', 'QA')
+        self.calls()
+        for number, config in ((102, self.claimed), (102, self.a.board), (101, self.a.board), (101, b.board)):
+            with self.subTest(number):
+                result = (b if config is b.board else self.a).forge('issue', 'comment', number, '--body', 'x', config=config)
+                self.assertExit(11, result)
+                self.assertEqual((json.loads(result.stdout)['state'], self.written()), ('BUSY', []))
+        self.assertEqual(sorted(self.refs()), [PREFIX + 'issue-101', PREFIX + 'issue-102'])
+
+    def test_the_lock_stays_only_when_nobody_knows_what_became_of_the_write(self):
+        for name, code, fault, left in (('refused', 69, {'status': 403}, 1), ('no answer', 79, {'after': True, 'down': True}, 2)):
+            with self.subTest(name):
+                self.fault({'match': 'notes', 'writes': True, **fault})
+                self.assertExit(code, self.a.forge('issue', 'comment', '102', '--body', 'x', config=self.claimed))
+                self.assertEqual(len(self.refs()), left)
+        self.assertEqual(self.a.data('lock', 'inspect', '--issue', '102')['claim']['run_id'], json.loads(Path(self.claimed).read_text())['claim']['run_id'])
+
+    def test_a_new_issue_needs_a_claim_or_this_machine_but_no_lock(self):
+        new = ('issue', 'create', '--title', 'New', '--body-file', 'b.md')
+        self.assertExit(0, self.a.forge(*new))
+        self.assertEqual((len(self.written()), self.changed()), (1, ['create']), 'the one lock is that of the claim')
+        self.a.identity.unlink()
+        self.assertExit(66, self.a.forge(*new))
+        self.assertEqual(self.written(), [])
+
+    def test_a_branch_is_pushed_and_a_change_opened_by_the_holder_only(self):
+        self.update(5, 'changes', state='closed')
+        for verb in ('change push', 'change create --title X --body-file b.md --head issue-101-x'):
+            self.assertExit(66, self.a.forge(*verb.split()), 'needs the claim')
+        self.assertEqual((self.written(), self.changed()), ([], ['create']))
 
 
 if __name__ == '__main__':

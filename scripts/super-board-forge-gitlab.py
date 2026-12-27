@@ -555,6 +555,7 @@ until then. If your host ends a command sooner, run the gate in the background, 
             # Nothing was written, so resuming only has to see that GitLab answers again.
             self.halt(str(problem), 1, {'read': 'user', 'arguments': [], 'repo': self.board.repo()}, **problem.limit)
         if answer.passing():
+            self.board.unsettled = True
             raise Unclear(answer.said())
         if answer.status == 401:
             self.fail(self.forge.CONFIG, f'{self.url} does not accept this login: {answer.said()}')
@@ -566,6 +567,7 @@ until then. If your host ends a command sooner, run the gate in the background, 
             self.fail(self.forge.REFUSED, answer.said())
         value = answer.json()
         if not isinstance(value, dict):
+            self.board.unsettled = True
             raise Unclear('the answer is not the JSON it should be')
         return value
 

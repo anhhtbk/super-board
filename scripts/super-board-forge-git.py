@@ -77,6 +77,7 @@ class Git:
         return {ref.removeprefix('refs/heads/'): sha for sha, ref in rows}
 
     def unclear(self, said, reason):
+        self.board.unsettled = True
         if self.board.best_effort:
             self.adapter.fail(self.forge.REFUSED, said)
         self.adapter.halt(f'{reason} ({said.splitlines()[-1]})')

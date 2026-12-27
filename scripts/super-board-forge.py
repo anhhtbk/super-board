@@ -252,6 +252,7 @@ class Board:
         self.repo_override = repo
         self.best_effort = best_effort
         self.machine = None  # who this machine is, when several share the board
+        self.unsettled = False  # a write was sent and nobody knows what became of it
         self.sending = nullcontext  # goes around every single write; super-board-forge-claim.py puts a check there
         path = (self.config.get('repo') or {}).get('path') or ''
         # One halt file per checkout, also when --config points at another one.
