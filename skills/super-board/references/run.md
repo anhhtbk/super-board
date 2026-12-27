@@ -498,6 +498,7 @@ on the base branch**.
      3 → the forge refused after a green verify (branch protection, required check)
           → Blocked with the §4 template; this one really is a human's
      4 → another card holds the merge lock → leave the card in Review, next wave retries
+          (shared board: also when the base moved while the gate verified; report merge-busy)
      5 → the base does not merge in cleanly → **rebase pass** (see below)
      6 → the PR head is not the commit you reviewed (a push after review, or during
           verify). Your evidence is void: leave the card in Review with a `[reviewer]`

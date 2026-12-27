@@ -358,6 +358,12 @@ Do not run it when the wave halted: every claim stays. Report each card that is 
 - `lost` or `unknown`, and any card with status `lock-lost` → only that card stopped. Leave its worktree,
   branch and column alone, and do not count the card as failed. The other cards go on.
 
+**A busy target.** A card with status `merge-busy` did not fail: its merge gate exited 4, because another
+machine merges into the same branch, or the base moved during verification. It is back in Review with its
+lock released, and the next wave of any machine takes it. Count it neither for `rebuild_cap` nor for the
+3-waves gate. When its detail says the lock is stale, the gate that held it is gone: name that claim and
+its machine to the person, and leave the card out of this run's next waves. NEVER delete the lock.
+
 **A lock's no is not a halt.** Exit 79 with `"state": "LOST"` or `"UNKNOWN"` on stdout stops that card.
 Exit 79 without a `state`, or a failing `run check`, stops the run.
 
