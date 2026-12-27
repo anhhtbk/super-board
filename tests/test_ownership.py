@@ -511,5 +511,38 @@ class Handover(Claimed):
         self.assertNotIn(PREFIX + 'issue-101', self.refs())
 
 
+class Alone(OwnerCase):
+    """A board without distributed works as it always has: no lock, no extra call."""
+
+    # verb: (calls of git, calls of glab), as counted with the scripts of before the locks
+    COST = {'issue get 101': (1, 2), 'card list': (1, 1), 'issue claim 101': (1, 3), 'card move 101 Building': (1, 4), 'issue comment 101 --body x': (1, 1),
+            'change push': (19, 0), 'change comment 5 --body x': (1, 1), 'change body 5 --body-file b.md': (1, 1), 'change mergeable 5': (1, 2),
+            'issue create --title New --body-file b.md': (1, 1), 'issue release 101': (1, 1), f'change merge 5 --sha {"a" * 40}': (1, 3), 'change prune issue-101-export': (15, 0)}
+
+    def test_every_call_costs_what_it_did(self):
+        self.has(issue(101, 'Export', labels=['status::ready'], description=FREE), changes=[change(5, 'Export', source_branch='issue-101-export', sha='a' * 40, description='Closes #101')])
+        self.git('checkout', '-q', '-b', 'issue-101-export', cwd=self.root)
+        self.git('commit', '-q', '--allow-empty', '-m', 'one', cwd=self.root)
+        (self.root / 'b.md').write_text('Closes #101\n')
+        log = self.temp / 'git.log'
+        shim = self.bin / 'git'
+        shim.write_text(shim.read_text().replace('\n', f'\nprintf "%s\\n" "$*" >> {shlex.quote(str(log))}\n', 1))
+        alone = {**self.settings, 'notifications': {'bot_identity': 'robot'}}
+        del alone['distributed']
+        start = self.now()
+        for name, config in {'absent': alone, 'off': {**alone, 'distributed': {'enabled': False}}}.items():
+            file = self.config('alone', self.root, **config)
+            self.gitlab(start)
+            self.calls()
+            for verb, cost in self.COST.items():
+                with self.subTest(name, verb=verb):
+                    log.write_text('')
+                    self.assertExit(0, self.a.forge(*shlex.split(verb), config=file))
+                    calls, asked = log.read_text(), self.calls()
+                    self.assertEqual((len(calls.splitlines()), len(asked)), cost)
+                    self.assertNotIn('sb-lock', calls + json.dumps(asked))
+        self.assertNotIn('sb-lock', self.server_log.read_text())
+
+
 if __name__ == '__main__':
     unittest.main()
