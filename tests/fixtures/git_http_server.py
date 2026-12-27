@@ -10,11 +10,11 @@ from runtime_http_server import LoopbackHTTPServer
 
 
 class GitServer:
-    """root: the folder of the repos. token: the one login that may push. pushed: who sent each
-    push. lose: how many pushes lose their answer; arrives: whether those still do their work."""
+    """root: the folder of the repos. token: the login that may push, and more: {token: name} of others that
+    may as well. pushed: who sent each push. lose: how many pushes lose their answer; arrives: whether those still do their work."""
 
     def __init__(self, root, token):
-        self.token, self.pushed, self.lose, self.arrives = token, [], 0, False
+        self.token, self.more, self.pushed, self.lose, self.arrives = token, {}, [], 0, False
         server = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -38,7 +38,7 @@ class GitServer:
             def answer(self, body):
                 login = b64decode((self.headers.get('Authorization') or 'Basic ').partition(' ')[2]).decode()
                 name, _, password = login.partition(':')
-                if password != server.token:
+                if password != server.token and password not in server.more:
                     if login:
                         server.pushed.append(f'{name} was turned away')
                     self.send_response(401)
@@ -50,7 +50,7 @@ class GitServer:
                 push = self.command == 'POST' and path.endswith('/git-receive-pack')
                 lost = push and server.lose > 0
                 if push:
-                    server.pushed.append(name)
+                    server.pushed.append(server.more.get(password, name))
                     server.lose -= lost
                 if not lost or server.arrives:
                     env = {**os.environ, 'GIT_PROJECT_ROOT': str(root), 'GIT_HTTP_EXPORT_ALL': '1', 'PATH_INFO': path, 'QUERY_STRING': query,

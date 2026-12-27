@@ -93,6 +93,7 @@ Exit: 0 done · 3 not found · 11 claim lost · 64 called wrongly, nothing sent 
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import importlib.util
 import json
 import os
@@ -247,6 +248,7 @@ class Board:
         self.forge = forge_of(self.config)
         self.repo_override = repo
         self.best_effort = best_effort
+        self.sending = nullcontext  # goes around every single write; super-board-forge-claim.py puts a check there
         path = (self.config.get('repo') or {}).get('path') or ''
         # One halt file per checkout, also when --config points at another one.
         if config and os.path.isabs(path) and os.path.isdir(path):
@@ -288,7 +290,10 @@ def connect(config=None, repo=None, best_effort=False):
 
 
 def adapter(board):
-    return load(ADAPTERS[board.forge]).Adapter(board, SimpleNamespace(**globals()))
+    found = load(ADAPTERS[board.forge]).Adapter(board, SimpleNamespace(**globals()))
+    if 'distributed' in board.config:
+        load('super-board-forge-claim.py').attach(found)
+    return found
 
 
 # ── verbs ───────────────────────────────────────────────────────────────
@@ -409,6 +414,20 @@ VERBS = {
 }
 
 
+# verb: what it writes to on the forge. None: nothing, it reads or stays on this machine. operator: a person
+# sets the board up with it. new: something without a number yet. With distributed on, everything else needs
+# the lock of its issue; a verb that is not here does not run.
+WRITES = {
+    **dict.fromkeys(('board inspect', 'card list', 'card status', 'issue get', 'issue list', 'issue history', 'issue comments', 'change list', 'change get',
+                     'change diff', 'change threads', 'change approval', 'change mergeable', 'change history', 'repo raw-url', 'user permission', 'repo get',
+                     'lock list', 'lock inspect', 'auth status', 'help --lane', 'run check', 'run halt', 'run resume', 'run guard', 'run quota')),
+    **dict.fromkeys(('board setup', 'auth bot', 'auth renew', 'lock probe'), 'operator'),
+    **dict.fromkeys(('issue create', 'label ensure'), 'new'),
+    **dict.fromkeys(('card add', 'card move', 'issue edit', 'issue comment', 'issue label', 'issue claim', 'issue release', 'issue close'), 'issue'),
+    **dict.fromkeys(('change ready', 'change body', 'change comment', 'change note', 'change resolve', 'change merge'), 'change'),
+    **dict.fromkeys(('change create', 'change push', 'change prune'), 'branch'),
+}
+
 # verb: options of which exactly one must be given
 ONE_OF = {'board inspect': ('columns', 'id', 'title', 'access'), 'lock inspect': ('issue', 'target'), 'issue comment': ('body', 'body_file'), 'change comment': ('body', 'body_file')}
 
@@ -488,7 +507,9 @@ def call(*argv):
     method = getattr(forge, re.sub('[ -]', '_', name), None)
     if not method:
         raise ForgeError(CONFIG, f'{name} is not available on {forge.name}')
-    data = method(args)
+    owner = getattr(forge, 'owner', None)
+    with owner.writing(name, args) if owner else nullcontext():
+        data = method(args)
     return pick(kind, args.fields, data) if kind else data
 
 
