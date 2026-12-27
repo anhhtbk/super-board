@@ -333,6 +333,12 @@ q '.host == "codex" and (.merge_policy.default // null) == null' "$H/b.json" \
 printf '{"host":"claude"}' > "$H/b.json"
 python3 "$SETUP" fix --root "$WORK/bare" --no-helpers >/dev/null || true
 q '.merge_policy.default == "auto"' "$H/b.json" || fail "host claude keeps the auto migration: $(cat "$H/b.json")"
+# On a board that several machines share a person merges until somebody chooses otherwise; off changes nothing.
+for on in true false; do
+  printf '{"host":"claude","forge":"gitlab","distributed":{"enabled":%s,"protocol":1}}' "$on" > "$H/b.json"
+  python3 "$SETUP" fix --root "$WORK/bare" --no-helpers >/dev/null || true
+  q "(.merge_policy.default == \"auto\") == ($on | not) and .distributed == {enabled:$on,protocol:1}" "$H/b.json" || fail "auto-merge with distributed.enabled $on: $(cat "$H/b.json")"
+done
 rm "$H/b.json"
 
 # 14 — two backup-needing fixes back to back (same minute) each keep their own backup and

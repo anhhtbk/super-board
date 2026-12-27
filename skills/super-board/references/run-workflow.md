@@ -427,7 +427,13 @@ don't stall on prompts:
 script or a forge verb this list does not cover. The forge module gets one rule per verb and is
 called in one form only, `.claude/bin/super-board-forge.py <verb>`: a rule for the whole script would
 let every worker merge. `change merge` is with the merge lines below; `auth bot` and `auth renew`
-are for a person and are never allowed here. Rules of an older install stay as they are.
+are for a person and are never allowed here, and so are `lock probe` and `lock recover`. Rules of an
+older install stay as they are.
+
+On a board that several machines share (`distributed.enabled: true`) the Tester files bugs with its claim in
+front of the script, which no rule above matches. Add there:
+
+    "Bash(SUPER_QA_CONFIG=* .claude/bin/super-qa-file-bug.sh *)"
 
 **Headless runs (`claude -p "/super-board run"`).** Supported only where Claude Code may
 write the project's `.claude/` folder without a prompt. `.claude/` is a protected path:

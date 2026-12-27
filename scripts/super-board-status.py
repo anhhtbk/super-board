@@ -407,6 +407,35 @@ def render_kanban(
     return "\n".join(boxes)
 
 
+def lock_lines(config_path: Path) -> list[str]:
+    """Who holds what on a board that several machines share: owner, stage and age, or that nobody can tell."""
+    def ago(stamp: str) -> str:
+        then = datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+        d = max(0, int(time.time() - then.timestamp()))
+        return f"{d}s" if d < 90 else f"{d // 60}m" if d < 5400 else f"{d // 3600}h" if d < 172800 else f"{d // 86400}d"
+
+    try:
+        rows = forge.call("lock", "list", "--config", str(config_path))
+        me = (forge.connect(str(config_path)).board.machine or {}).get("worker_id")
+    except forge.ForgeError as error:
+        return [truncate_to(sanitize_title(f"   cannot tell who holds what: {error}"), 80)]
+    lines = []
+    for row in rows:
+        claim = row["claim"]
+        name = f"#{row['name'][6:]}" if row["name"].startswith("issue-") else (claim or {}).get("target") or row["name"][:14]
+        if not claim:
+            text = f"cannot tell who holds it: {row['reason']}"
+        else:
+            owner = "this machine" if claim["worker_id"] == me else f"worker {claim['worker_id'][:8]}"
+            text = f"{claim['stage']:<8} {owner:<15} held {ago(claim['created_at'])} · seen {ago(claim['heartbeat_at'])} ago"
+            if row["stale"]:
+                text += " · stale"
+            elif row["state"] == "UNKNOWN":
+                text += " · in doubt"
+        lines.append(truncate_to(sanitize_title(f"   🔒 {name:<6} {text}"), 80))
+    return lines or ["   (none)"]
+
+
 def main() -> int:
     config_slug = resolve_config_slug(sys.argv)
     if not valid_slug(config_slug):
@@ -564,6 +593,13 @@ def main() -> int:
                     f"   {glyph} {role}  #{v['issue']}  attempt {attempt_str(item)} · "
                     f"{worker_dur(v['ts'])}{extra}"
                 )
+
+    # ── locks, on a board that several machines share ──
+    shared = cfg.get("distributed")
+    if isinstance(shared, dict) and shared.get("enabled"):
+        print()
+        print("▎Locks  (every machine)")
+        print("\n".join(lock_lines(config_path)))
 
     # ── block reasons ──
     print()

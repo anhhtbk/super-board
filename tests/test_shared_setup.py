@@ -7,7 +7,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'fixtures'))
-from owner_case import FORGE, ROOT, USERS, OwnerCase, lock, new_id  # noqa: E402
+from owner_case import FORGE, PREFIX, ROOT, USERS, OwnerCase, lock, new_id  # noqa: E402
 
 FOREIGN = '0' * 64
 
@@ -92,6 +92,56 @@ class Bot(SetupCase):
     def test_as_is_for_a_shared_board(self):
         self.configure(distributed={'enabled': False})
         self.says(64, self.a.forge('auth', 'bot', '--as', 'robot'), 'shared')
+
+
+class Renew(SetupCase):
+    def test_a_token_is_not_renewed_under_a_live_claim(self):
+        self.a.data('claim', 'take', '101', '--run', new_id(), '--stage', 'build', '--column', 'Ready')
+        self.calls()
+        self.says(69, self.a.forge('auth', 'renew'), 'issue-101')
+        self.assertEqual(self.written(), [])
+
+
+class Status(SetupCase):
+    """super-board status says who holds what."""
+
+    def show(self, machine=None):
+        machine = machine or self.a
+        self.configure(machine, project={'title': 'Lab', 'number': 1})
+        result = machine.session.run(sys.executable, ROOT / 'scripts/super-board-status.py', Path(machine.board).stem)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def locks(self, machine=None):
+        return self.show(machine).partition('▎Locks')[2].partition('\n\n')[0]
+
+    def test_every_lock_with_its_owner_stage_and_age(self):
+        self.assertIn('(none)', self.locks())
+        self.a.data('claim', 'take', '101', '--run', new_id(), '--stage', 'build', '--column', 'Ready')
+        worker = json.loads(self.a.identity.read_text())['worker_id']
+        for machine, owner in ((self.a, 'this machine'), (self.second(), f'worker {worker[:8]}')):
+            text = self.locks(machine)
+            self.assertRegex(text, rf'#101 +build +{owner}.* held \d+s · seen \d+s ago')
+            self.assertTrue(all(len(line) <= 80 for line in text.splitlines()), text)
+        self.assertEqual([call for call in self.written() if call[0] != 'ASSIGN'], [])
+
+    def test_it_says_when_it_cannot_know(self):
+        self.git('commit', '-q', '--allow-empty', '-m', 'Not a claim', cwd=self.a.root)
+        self.git('push', '-q', self.bare, f'HEAD:{PREFIX}issue-102', cwd=self.a.root)
+        self.assertRegex(self.locks(), r'#102 +cannot tell who holds it')
+        self.git('remote', 'set-url', 'origin', f'{self.server.url}/group/gone.git', cwd=self.a.root)
+        text = self.show()
+        self.assertIn('cannot tell who holds what', text)
+        self.assertIn('▎Health', text)
+        self.assertNotIn('bot-token', text)
+
+    def test_a_board_that_is_not_shared_shows_no_locks(self):
+        self.configure(distributed={'enabled': False})
+        off = self.show()
+        config = json.loads(Path(self.a.board).read_text())
+        del config['distributed']
+        Path(self.a.board).write_text(json.dumps(config))
+        self.assertEqual((off, 'Locks' in off), (self.show(), False))
 
 
 class Inspect(SetupCase):

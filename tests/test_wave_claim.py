@@ -3,6 +3,7 @@
 back. A real remote, real git over HTTP, the fake GitLab, two clones, two bots."""
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -348,6 +349,17 @@ class Stop(WaveCase):
         self.assertEqual(self.stop(self.a)['run'], run)
         wave = self.claimed(self.a, (102, 'Ready'), more=('--run', run))
         self.assertEqual((wave['stopped'], wave['cards'], self.locked()), (True, [], {}))
+
+    def test_the_marks_of_runs_long_over_are_cleared_away(self):
+        run = self.working(self.a, 101)['run']
+        marks = self.a.root / '.git/super-board/stops'
+        marks.mkdir(parents=True)
+        for name in ('over', 'recent', run):
+            (marks / name).touch()
+        for name in ('over', run):
+            os.utime(marks / name, (0, 0))
+        self.stop(self.a, '--run', run)
+        self.assertEqual({path.name for path in marks.iterdir()}, {'recent', run})
 
     def test_a_run_of_another_session_here_is_only_told_to_end(self):
         """Its lanes are alive in there, so nobody else can say that no write is under way."""

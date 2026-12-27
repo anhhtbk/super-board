@@ -1151,6 +1151,10 @@ until then. If your host ends a command sooner, run the gate in the background, 
             found = [path for path in sorted((folder / 'inflight').glob('*')) if path.is_file() and path.name[0] != '.'] + [folder / 'codex-wave.pid']
             if found[0].exists():
                 return f'{found[0]} exists; if no run is left, remove it'
+        if self.board.machine:  # a shared board: its claims are not in that folder
+            for row in self.locks().local():
+                if row['supervised']:
+                    return f'{row["name"]} is claimed by process {row["owner"]["pid"]}'
         if self.board.config.get('worker_backend') == 'claude-p':  # between two cards it leaves no file
             try:
                 if subprocess.run(['pgrep', '-f', r'super-board-run\.sh'], capture_output=True).returncode == 0:

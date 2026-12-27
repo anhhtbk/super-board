@@ -274,7 +274,9 @@ def migrate_config(cfg, host=None):
         ref.pop("qa_hook_rounds")
         changes.append("refine.qa_hook_rounds removed (the board no longer runs ui-refine-loop)")
     # A codex/opencode host leaves the default unset: it merges by hand (#47).
-    if "merge_policy" not in c and (c.get("human_approves_merge") or (c.get("host") or host) in (None, "claude")):
+    # On a shared board it stays unset too: there a person merges until somebody chooses otherwise.
+    shared = isinstance(c.get("distributed"), dict) and c["distributed"].get("enabled") is True
+    if "merge_policy" not in c and not (shared and not c.get("human_approves_merge")) and (c.get("human_approves_merge") or (c.get("host") or host) in (None, "claude")):
         c["merge_policy"] = {"default": "human" if c.get("human_approves_merge") else "auto"}
         changes.append(f"merge rule: merge_policy.default \"{c['merge_policy']['default']}\" (from human_approves_merge)")
     if "migrations" not in c:

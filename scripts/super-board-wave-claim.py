@@ -56,6 +56,7 @@ found.loader.exec_module(forge)
 NEXT = {'Ready': 'build', 'QA': 'qa', 'Review': 'review', 'Blocked': 'a person has to act first'}
 
 
+OLD = 7 * 24 * 3600  # seconds after which the stop mark of a run that holds nothing here is cleared away
 # A process that may be writing to GitLab: ours, or git itself. It is waited for, never killed.
 FORGE_CALL = re.compile(r'super-(?:board|qa|review)-[\w-]+\.(?:py|sh)|^(?:\S*/)?(?:git|glab)\s')
 
@@ -116,6 +117,9 @@ class Wave:
             return {'run': None, 'cards': []}
         self.stop_mark(run).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.stop_mark(run).touch()
+        for mark in self.stop_mark(run).parent.iterdir():  # a run that ended long ago takes no card again
+            if time.time() - mark.stat().st_mtime > OLD and not self.of_run(mark.name):
+                mark.unlink(missing_ok=True)
         return {'run': run, 'cards': [self.stop_card(row) for row in self.of_run(run)]}
 
     def stop_card(self, row):

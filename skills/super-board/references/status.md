@@ -28,7 +28,7 @@ python .claude/bin/super-board-status.py <config-slug>  # multi-project repo
 - **Do not** collapse empty lanes onto one line (e.g. don't merge
   `Building [0]`, `QA [0]`, `Review [0]` into one row). Each lane is its
   own multi-line box; preserve every line and every newline as-is.
-- **Do not** strip the `▎Workers` / `▎Block reasons` / `▎Recent` / `▎Health`
+- **Do not** strip the `▎Workers` / `▎Locks` / `▎Block reasons` / `▎Recent` / `▎Health`
   section headers, or fold them into the kanban box stack.
 - **Do not** re-render the box-drawing characters, "fix" alignment, or
   "improve" the layout in any way.
@@ -117,6 +117,9 @@ mode:   <auto-merge|human-approves>        truth gate: <off|non-trivial (≥N)|a
 
 ▎Workers  (claim: <login> · <active>/<max> active)
    <one line per in-flight worker — see §E>
+
+▎Locks  (every machine)             ← only when distributed.enabled is true
+   <one line per lock — see §E2>
 
 ▎Block reasons
    <one line per reason tag — see §F>
@@ -243,6 +246,20 @@ One line per in-flight worker, sorted by lane (Builder, Tester, Reviewer):
 Where `<Nm>` is "minutes since the most recent `dispatch lane=…` line for that
 issue in the run manifest". `<extra-labels>` lists any other meaningful
 `loop:*` labels (e.g. `loop:rebuild-1`), comma-separated, omitted when none.
+
+### §E2 — Locks section format
+
+Only on a board that several machines share (`distributed.enabled: true`); any other board has no such section.
+One line per row of `lock list`, issues as `#<n>`, a merge lock as its target branch:
+
+```
+   🔒 #101   build    this machine    held 12m · seen 20s ago
+   🔒 main   merge    worker 1a2b3c4d held 3h · seen 3h ago · stale
+   🔒 #102   cannot tell who holds it: <reason>
+```
+
+- None: `(none)`. When the locks cannot be read: `cannot tell who holds what: <reason>`, never `(none)`.
+- `stale` means no sign of life for `stale_after_seconds`. It does not free the lock: only a person does, with `lock recover`.
 
 ### §F — Block-reasons section format
 
@@ -414,7 +431,7 @@ print the snapshot.
 
 Allowed in `status`, all through `.claude/bin/super-board-forge.py`:
 
-- `card list`, `card status`
+- `card list`, `card status`, `lock list`
 - `issue get`, `issue list`, `issue comments`
 - `change get`, `change list`
 - Local filesystem reads of the config JSON and run-manifest markdown.

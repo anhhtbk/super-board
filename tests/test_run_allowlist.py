@@ -52,7 +52,7 @@ def covered(script, form, pool):
         target = f".claude/bin/{script}" if f is None else f"{f} .claude/bin/{script}"
         if f"Bash({target}:*)" in pool:
             return True
-    return False
+    return f"Bash(SUPER_QA_CONFIG=* .claude/bin/{script} *)" in pool  # called with its claim in front
 
 
 for path in CALLERS:
@@ -84,6 +84,12 @@ for path in CALLERS:
     used = {verb for verb in re.findall(rf"{re.escape(FORGE)} ([a-z]+ [a-z-]+)", path.read_text()) if verb in forge}
     missing = used - allowed - {"change merge"} - STANDALONE.get(path.parent.name, set())
     check(not missing, f"{path.relative_to(ROOT)} uses verbs with no rule: {sorted(missing)}")
+
+# A Tester on a shared board names its claim in front of the script, and a rule for the script alone does not match that.
+check("Bash(SUPER_QA_CONFIG=* .claude/bin/super-qa-file-bug.sh *)" in rules,
+      "run-workflow.md has no rule for filing a bug under a claim")
+for verb in ("lock recover", "lock probe"):
+    check(verb not in allowed, f"{verb} is for a person and must ask first")
 
 check(re.search(r'claude -p "/super-board run"', section) is not None,
       "run-workflow.md must say whether claude -p \"/super-board run\" is supported")

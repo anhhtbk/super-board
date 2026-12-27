@@ -154,7 +154,7 @@ class Refused(RecoverCase):
     def test_somebody_who_may_not(self):
         oid = self.dead()
         self.person('robot2')
-        self.untouched(oid, 66, self.applied(oid), 'sign in to glab as yourself')
+        self.untouched(oid, 66, self.applied(oid), 'sign in as yourself')
         self.person('eve', eve={'id': 9, 'bot': False, 'level': 30})
         self.untouched(oid, 66, self.applied(oid), 'Maintainer')
 

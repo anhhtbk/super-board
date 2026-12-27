@@ -125,7 +125,7 @@ class Recovery:
         finally:
             self.adapter.act_as(user=False)
         if name.lower() in (bot.lower() for bot in self.owner.bots()):
-            self.owner.refuse(f'glab is signed in as {name}, a bot. A person recovers a lock: sign in to glab as yourself')
+            self.owner.refuse(f'the login kept on this machine is {name}, a bot. A person recovers a lock: sign in as yourself')
         if level < 40:
             self.owner.refuse(f'only a Maintainer of {self.board.repo()} may recover a lock, and {name} is none')
         return name
