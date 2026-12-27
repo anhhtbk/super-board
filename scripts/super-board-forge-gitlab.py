@@ -411,15 +411,21 @@ until then. If your host ends a command sooner, run the gate in the background, 
                       + self.name_the_authority())
         return answer
 
-    def ask(self, arguments, data=None):
+    def send(self, arguments, data):
+        """One call that writes. The check of the claim goes around it, and around no waiting."""
+        with self.board.sending():
+            return self.glab(arguments, data)
+
+    def ask(self, arguments, data=None, call=None):
         """One call, sent again once when GitLab refused it for a rate limit: nothing was done then."""
-        answer = self.glab(arguments, data)
+        call = call or self.glab
+        answer = call(arguments, data)
         limit = answer.limit()
         if limit and limit[1] <= LONGEST_WAIT and not self.board.best_effort:
             wait = limit[1] + random.uniform(1, 5)
             print(f'[forge] rate limit {limit[0]}: waiting {wait:.0f} s, then one more try', file=sys.stderr)
             time.sleep(wait * self.pace())
-            answer = self.glab(arguments, data)
+            answer = call(arguments, data)
             limit = answer.limit()
         if limit:
             again = int(time.time()) + limit[1]
@@ -539,7 +545,7 @@ until then. If your host ends a command sooner, run the gate in the background, 
         """One write: what GitLab answered once it took it. A refusal ends here; anything else is Unclear."""
         self.check()
         try:
-            answer = self.ask(arguments, data)
+            answer = self.ask(arguments, data, self.send)
         except Problem as problem:
             if self.board.best_effort:
                 self.fail(self.forge.REFUSED, str(problem))
@@ -571,6 +577,14 @@ until then. If your host ends a command sooner, run the gate in the background, 
         if self.board.best_effort:
             self.fail(self.forge.REFUSED, str(problem))
         self.halt(f'{unknown}: {problem}')
+
+    def assigned(self, number, name, mode):
+        """assign, and the card afterwards. A lost answer does not matter: the card tells."""
+        try:
+            self.assign(number, name, mode)
+        except Unclear as problem:
+            print(f'[forge] the answer to a change of the assignee was lost: {problem}', file=sys.stderr)
+        return self.read('now', number)
 
     def assign(self, number, name, mode):
         """APPEND or REMOVE one person, and nobody else."""
@@ -779,6 +793,11 @@ until then. If your host ends a command sooner, run the gate in the background, 
         """(open or closed, the labels it has, its column) of an issue."""
         issue = self.one(f'{self.path()}/issues/{number}')
         return issue['state'], issue['labels'], self.column(number, issue['state'], issue['labels'])
+
+    def read_now(self, number):
+        """What a claim of an issue hangs on, in one look."""
+        issue = self.one(f'{self.path()}/issues/{number}')
+        return {'state': state(issue['state']), 'column': self.column(number, issue['state'], issue['labels']), 'assignees': [user['username'] for user in issue['assignees']]}
 
     def card_add(self, args):
         if not self.read('labels_of', args.number)[2]:

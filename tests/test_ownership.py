@@ -2,12 +2,13 @@
 """Who may write to GitLab when several machines share a board: the claim verbs, and the check in
 front of every write. A real remote, real git over HTTP, the fake GitLab, two bots with a token each.
 The lock itself is tested in test_lock_core.py, its supervisor in test_lock_supervisor.py."""
+import json
 from pathlib import Path
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'fixtures'))
-from owner_case import OwnerCase, forge  # noqa: E402
+from owner_case import PREFIX, OwnerCase, forge, new_id  # noqa: E402
 
 
 class VerbTable(unittest.TestCase):
@@ -39,6 +40,27 @@ class Refused(OwnerCase):
                 self.assertIn('INVALID', result.stdout)
                 self.assertEqual((self.written(), self.changed(), self.refs()), ([], [], {}))
         self.assertFalse(self.a.halt.exists())
+
+
+class Taking(OwnerCase):
+    def take(self, machine=None, number=101, *more, column='Ready', stage='build'):
+        return (machine or self.a).forge('claim', 'take', number, '--run', new_id(), '--stage', stage, '--column', column, *more)
+
+    def test_a_claim_is_a_lock_an_assignee_and_a_config(self):
+        run = new_id()
+        claim = self.a.data('claim', 'take', '101', '--run', run, '--stage', 'build', '--column', 'Ready')
+        [ref] = self.refs()
+        self.assertEqual(ref, PREFIX + 'issue-101')
+        self.assertEqual(self.issue()['assignees'], ['robot'], 'the bot of this machine, not the one in the shared config')
+        self.assertEqual((claim['iid'], claim['run_id'], claim['stage'], claim['column'], claim['change']), (101, run, 'build', 'Ready', None))
+        self.assertEqual(Path(claim['config']).parent, self.root / '.git/super-board/claims')
+        config = json.loads(Path(claim['config']).read_text())
+        block = config.pop('claim')
+        self.assertEqual(config, json.loads(self.a.board.read_text()))
+        self.assertEqual((block['iid'], block['run_id'], block['claim_id'], block['board']), (101, run, claim['claim_id'], str(self.a.board)))
+        self.assertEqual(self.a.data('lock', 'inspect', '--issue', '101')['handle'], block['handle'])
+        # The session is the owner: the lock outlives the command that took it.
+        self.assertEqual(json.loads(Path(block['handle']).read_text())['owner']['pid'], self.a.session.process.pid)
 
 
 if __name__ == '__main__':

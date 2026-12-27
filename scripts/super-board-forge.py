@@ -70,6 +70,8 @@ Verbs
   lock inspect                one of them: --issue <n>, or --target <branch> for its merge lock
   lock probe                  for a person: can the bot create, renew and delete a lock here? Says what it would
                               do; --apply does it, on a lock of its own
+  claim take <n>              distributed boards only: take one issue for this session. --run <uuid>, --stage, and
+                              --column <c>, where the plan saw it. Prints the config a lane works with
   auth status                 who the forge CLI is logged in as; 66 when it is not
   auth bot                    GitLab, for a person: create the bot the config names, or give it a new token
                               on this machine. Safe to repeat. --maintainer: that role instead of Developer
@@ -248,6 +250,7 @@ class Board:
         self.forge = forge_of(self.config)
         self.repo_override = repo
         self.best_effort = best_effort
+        self.machine = None  # who this machine is, when several share the board
         self.sending = nullcontext  # goes around every single write; super-board-forge-claim.py puts a check there
         path = (self.config.get('repo') or {}).get('path') or ''
         # One halt file per checkout, also when --config points at another one.
@@ -255,7 +258,9 @@ class Board:
             os.environ.setdefault('SB_REPO_PATH', path)
 
     def bot(self, given=None):
-        """Who claims cards; '' when this board has no bot."""
+        """Who claims cards; '' when this board has no bot. On a shared board it is this machine's own."""
+        if self.machine:
+            return self.machine['bot']
         return given or (self.config.get('notifications') or {}).get('bot_identity') or self.config.get('bot_identity') or ''
 
     def gitlab(self):
@@ -336,6 +341,13 @@ def comment_id(text):
     return int(found[1])
 
 
+def run_id(text):
+    if not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', text):
+        raise argparse.ArgumentTypeError(f'{text!r} is not a UUID in lower case')
+    return text
+
+
+STAGES = ('build', 'qa', 'review')
 NUMBER = (('number',), {'type': positive})
 BOT = (('--bot',), {})
 LIMIT = (('--limit',), {'type': positive, 'default': 100})
@@ -402,6 +414,7 @@ VERBS = {
     'lock list': (None, False, [(('--json',), {'action': 'store_true'})]),
     'lock inspect': (None, False, [(('--issue',), {'type': positive}), (('--target',), {}), (('--json',), {'action': 'store_true'})]),
     'lock probe': (None, False, [(('--apply',), {'action': 'store_true'})]),
+    'claim take': (None, False, [NUMBER, (('--run',), {'required': True, 'type': run_id}), (('--stage',), {'required': True, 'choices': STAGES}), (('--column',), {'required': True})]),
     'auth status': (None, True, []),
     'auth bot': (None, False, [(('--maintainer',), {'action': 'store_true'})]),
     'auth renew': (None, False, []),
@@ -425,6 +438,7 @@ WRITES = {
     **dict.fromkeys(('issue create', 'label ensure'), 'new'),
     **dict.fromkeys(('card add', 'card move', 'issue edit', 'issue comment', 'issue label', 'issue claim', 'issue release', 'issue close'), 'issue'),
     **dict.fromkeys(('change ready', 'change body', 'change comment', 'change note', 'change resolve', 'change merge'), 'change'),
+    **dict.fromkeys(('claim take',), 'claim'),
     **dict.fromkeys(('change create', 'change push', 'change prune'), 'branch'),
 }
 
@@ -504,10 +518,10 @@ def call(*argv):
     if name == 'help --lane':
         return lane_help(args.lane, adapter(board), args.config)
     forge = adapter(board)
-    method = getattr(forge, re.sub('[ -]', '_', name), None)
+    owner, attribute = getattr(forge, 'owner', None), re.sub('[ -]', '_', name)
+    method = getattr(forge, attribute, None) or getattr(owner, attribute, None)
     if not method:
-        raise ForgeError(CONFIG, f'{name} is not available on {forge.name}')
-    owner = getattr(forge, 'owner', None)
+        raise ForgeError(CONFIG, f'{name} needs a board with distributed on' if name.startswith('claim ') else f'{name} is not available on {forge.name}')
     with owner.writing(name, args) if owner else nullcontext():
         data = method(args)
     return pick(kind, args.fields, data) if kind else data
