@@ -9,9 +9,10 @@ import shlex
 import sys
 import time
 import unittest
+from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'fixtures'))
-from owner_case import FORGE, FREE, PREFIX, OwnerCase, change, forge, issue, new_id, note  # noqa: E402
+from owner_case import FORGE, FREE, PREFIX, PROJECT, OwnerCase, change, forge, issue, new_id, note  # noqa: E402
 
 
 class VerbTable(unittest.TestCase):
@@ -215,6 +216,16 @@ class Holding(Claimed):
         self.assertExit(79, self.a.forge('card', 'move', '101', 'Building', config=self.claimed), 'LOST')
         self.assertEqual(len(self.written()), 1)
         self.assertFalse(self.a.halt.exists())
+
+    def test_a_merge_the_lock_stopped_is_not_taken_for_an_answer_of_gitlab(self):
+        self.update(5, 'changes', draft=False)
+        self.fault({'match': f'GET projects/{quote(PROJECT, safe="")} ', 'run': ['rm', '-f', self.a.handle(self.claimed)]})
+        result = self.a.forge('change', 'merge', '5', '--sha', 'a' * 40, config=self.claimed)
+        self.assertExit(66, result)
+        self.assertEqual((json.loads(result.stdout)['state'], self.written()), ('INVALID', []))
+
+    def test_the_config_of_a_claim_is_no_second_board(self):
+        self.assertNotIn(self.a.board.name, self.a.forge('board', 'inspect', '--access', config=self.claimed).stderr)
 
     def test_a_branch_or_change_that_is_not_the_claims_is_refused(self):
         state = self.now()

@@ -947,7 +947,8 @@ until then. If your host ends a command sooner, run the gate in the background, 
 
     def same_project(self):
         """Other configs of this checkout for the same project. A staged copy of one has its name."""
-        mine, key = Path(self.board.config_file or '').name, self.forge.board_key(self.board.config)
+        file = (self.board.config.get('claim') or {}).get('board') or self.board.config_file
+        mine, key = Path(file or '').name, self.forge.board_key(self.board.config)
         paths = {path.name: path for folder in self.state_folders() for path in (folder / 'configs').glob('*.json')}
         same = [path for _, path in sorted(paths.items()) if self.forge.board_key(self.forge.read_config(path)) == key]
         return [path for path in same if path.name != mine] if mine else same[1:]
@@ -1669,7 +1670,7 @@ until then. If your host ends a command sooner, run the gate in the background, 
         except Unclear as problem:
             return self.reconcile(args, str(problem))
         except self.forge.ForgeError as error:
-            if error.code not in (self.forge.CONFIG, self.forge.REFUSED):
+            if error.code not in (self.forge.CONFIG, self.forge.REFUSED) or (error.data or {}).get('state'):  # a state is the lock's answer
                 raise
             return self.refused_merge(args, error)
         if made.get('state') != 'merged':
