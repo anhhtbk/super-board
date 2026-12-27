@@ -73,6 +73,8 @@ Verbs
   claim take <n>              distributed boards only: take one issue for this session. --run <uuid>, --stage, and
                               --column <c>, where the plan saw it, and --head <sha> of its change. 11 when somebody has
                               it or it is not as planned. Prints the config a lane works with, and its change
+  claim stage <stage>         which lane works now: build, qa, review or merge. --config is the claim's, as for the next one
+  claim release               take the bot off the issue and give its lock back; safe to repeat
   auth status                 who the forge CLI is logged in as; 66 when it is not
   auth bot                    GitLab, for a person: create the bot the config names, or give it a new token
                               on this machine. Safe to repeat. --maintainer: that role instead of Developer
@@ -417,6 +419,8 @@ VERBS = {
     'lock inspect': (None, False, [(('--issue',), {'type': positive}), (('--target',), {}), (('--json',), {'action': 'store_true'})]),
     'lock probe': (None, False, [(('--apply',), {'action': 'store_true'})]),
     'claim take': (None, False, [NUMBER, (('--run',), {'required': True, 'type': run_id}), (('--stage',), {'required': True, 'choices': STAGES}), (('--column',), {'required': True}), (('--head',), {'type': full_sha})]),
+    'claim stage': (None, False, [(('stage',), {'choices': STAGES})]),
+    'claim release': (None, False, []),
     'auth status': (None, True, []),
     'auth bot': (None, False, [(('--maintainer',), {'action': 'store_true'})]),
     'auth renew': (None, False, []),
@@ -440,7 +444,7 @@ WRITES = {
     **dict.fromkeys(('issue create', 'label ensure'), 'new'),
     **dict.fromkeys(('card add', 'card move', 'issue edit', 'issue comment', 'issue label', 'issue claim', 'issue release', 'issue close'), 'issue'),
     **dict.fromkeys(('change ready', 'change body', 'change comment', 'change note', 'change resolve', 'change merge'), 'change'),
-    **dict.fromkeys(('claim take',), 'claim'),
+    **dict.fromkeys(('claim take', 'claim stage', 'claim release'), 'claim'),
     **dict.fromkeys(('change create', 'change push', 'change prune'), 'branch'),
 }
 

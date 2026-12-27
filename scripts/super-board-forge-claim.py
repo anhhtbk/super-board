@@ -189,6 +189,8 @@ class Owner:
         locks = self.locks
         handle = locks.acquire(locks.issue(args.number), run_id=args.run, stage=args.stage, owner_pid=owner)
         claim = locks.open(handle)[1]['claim']
+        for old in self.claims().glob(f'issue-{args.number}.*.json'):
+            old.unlink()  # the lock is ours now, so these claims are over
         path = self.claims() / f'issue-{args.number}.{claim["claim_id"]}.json'
         self.lock.keep(path, {**self.board.config, 'claim': {'handle': handle, 'iid': args.number, 'claim_id': claim['claim_id'], 'run_id': args.run,
                                                               'board': os.path.abspath(self.board.config_file)}})
@@ -210,6 +212,23 @@ class Owner:
                 path.unlink()
                 raise
         return {'iid': args.number, 'config': str(path), 'claim_id': claim['claim_id'], 'run_id': args.run, 'stage': args.stage, 'column': args.column, 'change': change}
+
+    def mine(self):
+        claim = self.claim()
+        if claim is None:
+            self.refuse('this needs --config with the config of a claim, as claim take printed it')
+        return claim
+
+    def claim_stage(self, args):
+        self.locks.set_stage(self.mine()['handle'], args.stage)
+        return {'stage': args.stage}
+
+    def claim_release(self, args):
+        claim = self.mine()
+        if self.locks.open(claim['handle'])[1]['state'] != 'RELEASED':
+            with self.using(claim['handle']):
+                self.leave(claim['iid'])
+        return self.locks.release(claim['handle'])
 
     def compare(self, args):
         """Is the issue still what the plan saw, and free? Its one open change, or None."""

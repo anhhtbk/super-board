@@ -296,5 +296,33 @@ class Operator(Claimed):
         self.assertExit(0, self.a.forge('lock', 'probe', '--apply'))
 
 
+class Ending(Claimed):
+    def claims(self):
+        return [str(path) for path in (self.root / '.git/super-board/claims').glob('*')]
+
+    def test_the_stage_of_a_claim_can_change(self):
+        self.assertEqual(self.a.data('claim', 'stage', 'qa', config=self.claimed)['stage'], 'qa')
+        self.assertEqual(json.loads(Path(self.a.handle(self.claimed)).read_text())['stage'], 'qa', 'the next heartbeat tells the others')
+
+    def test_release_takes_the_bot_off_and_gives_the_lock_back(self):
+        for _ in range(2):  # a run that stops may say it twice
+            self.assertEqual(self.a.data('claim', 'release', config=self.claimed)['state'], 'RELEASED')
+            self.assertEqual((self.issue()['assignees'], self.refs()), ([], {}))
+        self.assertExit(79, self.a.forge('issue', 'comment', '101', '--body', 'x', config=self.claimed))
+        again = self.a.data('claim', 'take', '101', '--run', new_id(), '--stage', 'build', '--column', 'Ready')
+        self.assertEqual(self.claims(), [again['config']], 'the old config is of no use any more')
+
+    def test_release_leaves_a_person_alone(self):
+        self.update(101, assignees=['ann'])
+        self.assertExit(0, self.a.forge('claim', 'release', config=self.claimed))
+        self.assertEqual((self.issue()['assignees'], self.refs(), self.written()), (['ann'], {}, []))
+
+    def test_release_keeps_the_lock_when_the_bot_is_still_there(self):
+        self.fault({'match': 'issueSetAssignees', 'after': True, 'set': {'issue': 101, 'assignees': ['robot']}})
+        result = self.a.forge('claim', 'release', config=self.claimed)
+        self.assertExit(79, result)
+        self.assertEqual((json.loads(result.stdout)['state'], list(self.refs()), self.a.halt.exists()), ('UNKNOWN', [PREFIX + 'issue-101'], False))
+
+
 if __name__ == '__main__':
     unittest.main()
