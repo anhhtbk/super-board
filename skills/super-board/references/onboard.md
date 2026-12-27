@@ -168,7 +168,7 @@ Write it atomically (temp file + rename) after every answer. A halt never loses 
    │      ⏺ Fixed for you:
    │        ✓ super-board skills and scripts installed
    │        ✓ board engine (workflow) installed
-   │        ✓ 6 safety guards switched on
+   │        ✓ 7 safety guards switched on
    │        ✓ settings.json entries added (backup kept)
    │        ✓ git repo found
    │        ✓ security-audit skill installed (optional, run on demand)

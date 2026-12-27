@@ -47,6 +47,7 @@ ALLOWED = {
     'skills/super-board/references/forge/gitlab.md': 'signing in to GitLab, and why a lane does not push by itself',
     'skills/git-sync/SKILL.md': 'pushes as the user',
     'hooks/guard-protected-push.py': 'the hook that reads git push commands',
+    'hooks/guard-shared-board.py': 'the hook that blocks raw git push and glab writes on a shared board',
     'hooks/guard-secrets.py': 'the hook that blocks glab commands printing a token',
     'hooks/README.md': 'describes those hooks',
 }
