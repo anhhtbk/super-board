@@ -26,6 +26,7 @@
 #
 # Usage:
 #   scripts/super-board-stop.sh [<config-slug>]
+#   scripts/super-board-stop.sh <config-slug> [--run <uuid>]   shared board (distributed.enabled)
 #
 # Exit codes:
 #   0  clean stop (or nothing to stop)
@@ -49,6 +50,13 @@ CONFIG_PATH=".claude/super-board/configs/${CONFIG_SLUG}.json"
 if [ ! -f "$CONFIG_PATH" ]; then
   echo "config not found: $CONFIG_PATH" >&2
   exit 66
+fi
+
+# Several machines share this board: only what this run holds here is ended, and
+# nothing below runs, because it looks for processes on the whole machine.
+if [ "$(jq -r '.distributed.enabled // false' "$CONFIG_PATH")" = true ]; then
+  shift $(( $# > 0 ? 1 : 0 ))
+  exec python3 "$(dirname "${BASH_SOURCE[0]}")/super-board-wave-claim.py" stop --config "$CONFIG_PATH" "$@"
 fi
 
 # ───────────────────────────── config read ─────────────────────────────

@@ -77,6 +77,11 @@ class Machine:
         self.case.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return json.loads(result.stdout) if result.stdout.strip() else None
 
+    def locks_local(self):
+        """What the locks module says this clone holds."""
+        script = f'import importlib.util as u,json; s=u.spec_from_file_location("f", {str(FORGE)!r}); m=u.module_from_spec(s); s.loader.exec_module(m); print(json.dumps(m.connect({str(self.board)!r}).locks().local()))'
+        return json.loads(self.case.run_cmd(sys.executable, '-c', script, env=self.env, cwd=self.root, check=True).stdout)
+
     def handle(self, config):
         return json.loads(Path(config).read_text())['claim']['handle']
 

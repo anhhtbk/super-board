@@ -4,11 +4,12 @@ back. A real remote, real git over HTTP, the fake GitLab, two clones, two bots."
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'fixtures'))
-from wave_case import FREE, PREFIX, ROOT, WAVE, Barrier, WaveCase, change, issue, new_id  # noqa: E402
+from wave_case import FORGE, FREE, PREFIX, ROOT, WAVE, Barrier, Session, WaveCase, change, issue, new_id  # noqa: E402
 
 
 class Take(WaveCase):
@@ -279,6 +280,103 @@ class Finish(WaveCase):
         self.assertEqual({row['number']: (row['lock'], row['column']) for row in rows}, {101: ('released', 'Ready'), 102: ('released', 'Blocked')})
         self.assertEqual(self.locked(), {103: other['claim_id']})
         self.assertEqual(self.said(0, self.wave(self.a, 'finish', '--run', self.wave_a['run']))['cards'], [])
+
+
+class Stop(WaveCase):
+    """T10: a stop ends what this run holds on this machine, and nothing of anybody else."""
+
+    def setUp(self):
+        super().setUp()
+        # The stop of a board alone looks for its processes on the whole machine. Never from a test.
+        (self.bin / 'pgrep').write_text('#!/bin/sh\nexit 1\n')
+        (self.bin / 'pgrep').chmod(0o755)
+        self.git('commit', '-q', '--allow-empty', '-m', 'base', cwd=self.root)
+        self.has(*(issue(number, f'Card {number}', labels=['status::ready'], description=FREE) for number in (101, 102, 103)))
+
+    def working(self, machine, *cards):
+        """A wave with a Builder at work on every card: the card in Building, a worktree, a process."""
+        wave = self.claimed(machine, *((number, 'Ready') for number in cards))
+        for card in wave['cards']:
+            number = card['number']
+            tree = machine.root / f'.claude/worktrees/issue-{number}-build'
+            self.git('commit', '-q', '--allow-empty', '-m', 'base', cwd=machine.root)
+            self.git('worktree', 'add', '-q', '-b', f'issue-{number}-x', tree, cwd=machine.root)
+            self.git('commit', '-q', '--allow-empty', '-m', 'work', cwd=tree)
+            machine.data('card', 'move', number, 'Building', config=card['config'])
+            worker = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)', '--config', card['config']], env=machine.env, cwd=tree)
+            self.addCleanup(lambda worker=worker: (worker.kill(), worker.wait()))
+            card.update(tree=tree, worker=worker)
+        return wave
+
+    def stop(self, machine, *args):
+        return self.said(0, machine.session.run('bash', ROOT / 'scripts/super-board-stop.sh', machine.board.stem, *args))
+
+    def test_t10_stopping_one_machine_leaves_the_other_at_work(self):
+        [mine] = self.working(self.a, 101)['cards']
+        b = self.second()
+        [theirs] = self.working(b, 102)['cards']
+        before, ref = self.issue(102), self.refs()[f'{PREFIX}issue-102']
+        [row] = self.stop(self.a)['cards']
+        self.assertEqual((row['number'], row['lock'], row['column']), (101, 'released', 'Ready'))
+        self.assertIsNotNone(mine['worker'].poll(), 'its worker is ended')
+        self.assertEqual((self.issue(101)['labels'], self.issue(101)['assignees'], mine['tree'].exists()), (['status::ready'], [], False))
+        self.assertIn('refs/heads/issue-101-x', self.refs())
+        # B: the claim, the labels, the assignee, the worktree, the process.
+        self.assertEqual((self.locked(), self.refs()[f'{PREFIX}issue-102'], self.issue(102)), ({102: theirs['claim_id']}, ref, before))
+        self.assertEqual((theirs['tree'].exists(), theirs['worker'].poll()), (True, None))
+        self.assertExit(0, b.forge('issue', 'comment', '102', '--body', 'still here', config=theirs['config']))
+
+    def test_a_stopped_run_takes_no_new_card(self):
+        run = self.working(self.a, 101)['run']
+        self.assertEqual(self.stop(self.a)['run'], run)
+        wave = self.claimed(self.a, (102, 'Ready'), more=('--run', run))
+        self.assertEqual((wave['stopped'], wave['cards'], self.locked()), (True, [], {}))
+
+    def test_a_run_of_another_session_here_is_only_told_to_end(self):
+        """Its lanes are alive in there, so nobody else can say that no write is under way."""
+        self.settings['max_workers'] = 3
+        self.config(self.a.board.stem, self.a.root, **self.settings)
+        [mine] = self.working(self.a, 101)['cards']
+        other = Session(self.a.env, self.root, self.temp)
+        self.addCleanup(other.end)
+        ours, self.a.session = self.a.session, other
+        self.addCleanup(ours.end)
+        mine_too = self.working(self.a, 103)
+        result = self.wave(self.a, 'stop')
+        self.assertExit(64, result, '--run')
+        rows = self.stop(self.a, '--run', json.loads(Path(mine['config']).read_text())['claim']['run_id'])['cards']
+        self.assertEqual([(row['number'], row['lock']) for row in rows], [(101, 'kept')])
+        self.assertIn('session', rows[0]['reason'])
+        self.assertEqual((sorted(self.locked()), mine['worker'].poll(), mine_too['cards'][0]['worker'].poll()), ([101, 103], None, None))
+
+    def test_a_card_nobody_watches_any_more_keeps_its_lock(self):
+        [mine] = self.working(self.a, 101)['cards']
+        self.a.session.end()
+        [row] = self.a.locks_local()
+        self.until(lambda: not self.a.locks_local()[0]['supervised'], 'the supervisor ends with its session')
+        self.a.session = Session(self.a.env, self.root, self.temp)
+        [row] = self.stop(self.a)['cards']
+        self.assertEqual((row['lock'], self.locked(), self.issue(101)['assignees'], mine['tree'].exists()), ('kept', {101: mine['claim_id']}, ['robot'], True))
+
+    def test_a_write_under_way_comes_to_its_end_first(self):
+        [mine] = self.working(self.a, 101)['cards']
+        gate = Barrier(1)
+        self.faults({'on': 'ls-remote', 'meet': gate.port, 'times': 1})
+        write = subprocess.Popen([sys.executable, FORGE, 'issue', 'comment', '101', '--body', 'half way', '--config', mine['config']], env=self.a.env, cwd=self.root,
+                                 stdout=subprocess.DEVNULL)
+        self.addCleanup(lambda: (write.kill(), write.wait()))
+        gate.gather()
+        with ThreadPoolExecutor(1) as pool:
+            stop = pool.submit(self.stop, self.a)
+            self.until(lambda: mine['worker'].poll() is not None, 'the worker is ended')
+            self.assertEqual((write.poll(), list(self.locked()), self.issue(101)['assignees']), (None, [101], ['robot']))
+            gate.open()
+            [row] = stop.result()['cards']
+        self.assertEqual((write.wait(), row['lock'], [entry['body'].splitlines()[0] for entry in self.issue(101)['notes']]),
+                         (0, 'released', ['half way', '<!-- super-board:checkpoint v1 -->']))
+
+    def test_nothing_to_stop(self):
+        self.assertEqual(self.stop(self.a)['cards'], [])
 
 
 if __name__ == '__main__':

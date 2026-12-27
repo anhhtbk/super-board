@@ -5,7 +5,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lock_case import Barrier  # noqa: E402,F401
-from owner_case import FREE, PREFIX, ROOT, Machine, OwnerCase, change, forge, issue, new_id, note  # noqa: E402,F401
+from owner_case import FORGE, FREE, PREFIX, ROOT, Machine, OwnerCase, Session, change, forge, issue, new_id, note  # noqa: E402,F401
 
 WAVE = ROOT / 'scripts/super-board-wave-claim.py'
 LANES = {'Ready': 'build', 'QA': 'qa', 'Review': 'review'}

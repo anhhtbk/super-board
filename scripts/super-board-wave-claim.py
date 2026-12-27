@@ -22,6 +22,13 @@ finish  Ends one card, or all this run still holds: pushes what is committed, re
         released|kept|lost, column, worktrees, reason}]}. kept: the work could not be saved, or
         nobody could verify that it was; its lock and worktree stay. Safe to repeat.
 
+    super-board-wave-claim.py stop --config <board> [--run <uuid>]
+
+stop    After the workflow is stopped: marks the run, so that take gives it nothing more (stopped:
+        true), ends the processes that work with its claims in this clone, waits for a forge call
+        that is under way, then finishes each card. --run when this clone has cards of several
+        runs. A card of another living session, or one nobody watches any more, keeps its lock.
+
 Exit: 0, also when no card was free or a lock was kept · 64 usage · 66 or 69 nothing may be dispatched, and what was
 claimed is given back · 79 the run halted.
 """
@@ -30,9 +37,13 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
+import signal
+import subprocess
 import sys
+import time
 import uuid
 
 sys.dont_write_bytecode = True
@@ -45,9 +56,27 @@ found.loader.exec_module(forge)
 NEXT = {'Ready': 'build', 'QA': 'qa', 'Review': 'review', 'Blocked': 'a person has to act first'}
 
 
+# A process that may be writing to GitLab: ours, or git itself. It is waited for, never killed.
+FORGE_CALL = re.compile(r'super-(?:board|qa|review)-[\w-]+\.(?:py|sh)|^(?:\S*/)?(?:git|glab)\s')
+
+
 def state_of(problem):
     """What a lock said, or None when it was not a lock that said no."""
     return (problem.data or {}).get('state')
+
+
+def workers(config):
+    """{pid: command} of the processes that name this claim's config, and of all they started. Not this one, nor what is above it."""
+    rows = subprocess.run(['ps', '-axww', '-o', 'pid=,ppid=,stat=,command='], capture_output=True, text=True, errors='replace').stdout.splitlines()
+    table = {int(pid): (int(parent), line) for pid, parent, state, line in (row.split(None, 3) for row in rows if len(row.split(None, 3)) == 4) if state[0] != 'Z'}
+    above, pid = set(), os.getpid()
+    while pid in table:
+        above.add(pid)
+        pid = table[pid][0]
+    found = {pid for pid, (_, line) in table.items() if config in line}
+    while more := {pid for pid, (parent, _) in table.items() if parent in found} - found:
+        found |= more
+    return {pid: table[pid][1] for pid in found - above}
 
 
 def short(sha):
@@ -63,7 +92,8 @@ class Wave:
     def __init__(self, args):
         self.args = args
         self.adapter = forge.connect(args.config)
-        self.adapter.check()
+        if args.verb != 'stop':  # a stop is for a halted run too
+            self.adapter.check()
         if not getattr(self.adapter, 'owner', None):
             raise forge.ForgeError(forge.CONFIG, f'{args.config} is not a board with distributed on')
         self.locks = self.adapter.locks()
@@ -71,6 +101,50 @@ class Wave:
     def here(self):
         """The issues this clone holds and still keeps alive."""
         return [row for row in self.locks.local() if row['name'].startswith('issue-') and row['supervised']]
+
+    # ── stop ────────────────────────────────────────────────────────────
+    def stop_mark(self, run):
+        return self.locks.folder.parent / 'stops' / run
+
+    def stop(self):
+        """No new card, no worker, no write under way: only then is a card handed over."""
+        runs = sorted({row['claim']['run_id'] for row in self.locks.local() if row['name'].startswith('issue-')})
+        run = self.args.run or (runs[0] if len(runs) == 1 else None)
+        if len(runs) > 1 and not run:
+            raise forge.ForgeError(forge.USAGE, f'this clone has cards of the runs {", ".join(runs)}: say which one with --run')
+        if not run:
+            return {'run': None, 'cards': []}
+        self.stop_mark(run).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.stop_mark(run).touch()
+        return {'run': run, 'cards': [self.stop_card(row) for row in self.of_run(run)]}
+
+    def stop_card(self, row):
+        config, here = self.config_of(row), forge.load('super-board-forge-claim.py').session()
+        said = {'number': row['claim']['iid'], 'lock': 'kept', 'column': None, 'worktrees': [], 'reason': ''}
+        if row['supervised'] and row['owner']['pid'] != here:
+            return {**said, 'reason': f'the Claude session {row["owner"]["pid"]} works on it: it takes no new card now, and it has to stop its own lanes'}
+        if left := self.end_workers(config):
+            return {**said, 'reason': f'{left} still runs, so nobody knows whether a write is under way'}
+        try:
+            return self.end(row['handle'], config)
+        except forge.ForgeError as problem:  # the run is halted
+            return {**said, 'reason': str(problem)}
+
+    def end_workers(self, config):
+        """End what was started with this claim. A forge call may be in the middle of a write, so it gets time to
+        come to its end. Returns what is still there, or ''."""
+        for turn in range(300):
+            found = workers(config)
+            if not found:
+                return ''
+            for pid, line in found.items():
+                if turn % 50 == 0 and not FORGE_CALL.search(line):
+                    try:
+                        os.kill(pid, signal.SIGKILL if turn else signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+            time.sleep(0.1)
+        return '; '.join(f'{pid} {line[:120]}' for pid, line in found.items())
 
     # ── finish ──────────────────────────────────────────────────────────
     def finish(self):
@@ -156,6 +230,8 @@ class Wave:
         for card in self.plan():
             if len(wave['cards']) + len(wave['unknown']) >= slots:
                 break
+            if self.stop_mark(run).exists():
+                return self.stopped(wave)
             try:
                 claim = forge.call('claim', 'take', str(card['number']), '--run', run, '--stage', card['lane'], '--column', card['status'], '--config', self.args.config)
             except forge.ForgeError as problem:
@@ -230,18 +306,25 @@ class Wave:
         else:
             self.give_back(problem, wave)
 
-    def give_back(self, problem, wave):
-        """Nothing of this wave may be dispatched, so nothing of it stays claimed. After a halt all of it does."""
+    def let_go(self, cards):
+        """(the cards that are free again, the cards that stay claimed)"""
         returned, kept = [], []
-        for card in wave['cards']:
+        for card in cards:
             try:
-                if problem.code == forge.HALTED:
-                    raise problem
                 forge.call('claim', 'release', '--config', card['config'])
                 returned.append(card['number'])
             except forge.ForgeError as trouble:
                 print(f'[wave] #{card["number"]} stays claimed: {trouble}', file=sys.stderr)
                 kept.append(card['number'])
+        return returned, kept
+
+    def stopped(self, wave):
+        returned, kept = self.let_go(wave['cards'])
+        return {**wave, 'cards': [], 'stopped': True, 'returned': returned, 'kept': kept}
+
+    def give_back(self, problem, wave):
+        """Nothing of this wave may be dispatched, so nothing of it stays claimed. After a halt all of it does."""
+        returned, kept = ([], [card['number'] for card in wave['cards']]) if problem.code == forge.HALTED else self.let_go(wave['cards'])
         raise forge.ForgeError(problem.code, str(problem), {'run': wave['run'], 'state': state_of(problem), 'reason': str(problem), 'returned': returned, 'kept': kept})
 
 
@@ -261,6 +344,9 @@ def main(argv):
     finish = verbs.add_parser('finish', allow_abbrev=False)
     finish.add_argument('--config', required=True)
     finish.add_argument('--run', type=forge.run_id)
+    stop = verbs.add_parser('stop', allow_abbrev=False)
+    stop.add_argument('--config', required=True)
+    stop.add_argument('--run', type=forge.run_id)
     args = parser.parse_args(argv)
     try:
         said = getattr(Wave(args), args.verb)()
