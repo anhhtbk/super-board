@@ -344,10 +344,10 @@ class Owner:
         """The open change of an issue, or None. In doubt a person has to look."""
         found = self.adapter.read('tied', number)
         if len(found) > 1:
-            self.refuse(f'#{number} has several open changes, {", ".join(f"!{change["number"]}" for change in found)}: a person has to close all but one')
+            self.refuse(f'#{number} has several open changes, {", ".join(f"!{change["number"]}" for change in found)}: a person has to close all but one', card=number)
         for change in found:
             if change.pop('issues').count(number) == 0:
-                self.refuse(f'!{change["number"]} has a branch of #{number} but is not linked to it: a person has to look')
+                self.refuse(f'!{change["number"]} has a branch of #{number} but is not linked to it: a person has to look', card=number)
         return found[0] if found else None
 
     def leave(self, number):
