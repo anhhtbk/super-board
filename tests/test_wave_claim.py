@@ -10,7 +10,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'fixtures'))
-from wave_case import FORGE, FREE, PREFIX, ROOT, WAVE, Barrier, Session, WaveCase, change, issue, new_id  # noqa: E402
+from wave_case import FORGE, FREE, PREFIX, ROOT, WAVE, Barrier, Machine, Session, WaveCase, change, issue, new_id  # noqa: E402
 
 
 class Take(WaveCase):
@@ -56,6 +56,32 @@ class Take(WaveCase):
         again = self.claimed(self.a, (101, 'Ready'))
         self.assertEqual((again['slots'], again['cards'], again['skipped']), (0, [], []))
         self.assertEqual(self.locked(), {card['number']: card['claim_id'] for card in first['cards'] + wave['cards']})
+
+    def test_max_workers_counts_the_clones_of_one_machine_together(self):
+        self.ready(101, 102, 103, 104)
+        root = self.clone('a-again')
+        self.git('remote', 'set-url', 'origin', self.git('remote', 'get-url', 'origin', cwd=self.root), cwd=root)
+        again = Machine(self, 'a-again', root, self.home, 'bot-token', 'robot')
+        cards = [(number, 'Ready') for number in (101, 102, 103, 104)]
+        self.assertEqual(len(self.claimed(self.a, cards[0])['cards']), 1)
+        self.claimed(self.second(), cards[3])  # another machine has its own slots
+        wave = self.claimed(again, *cards[1:])
+        self.assertEqual((wave['slots'], [card['number'] for card in wave['cards']]), (1, [102]))
+        self.assertEqual(self.claimed(self.a, *cards[2:])['slots'], 0)
+
+    def test_two_clones_of_one_machine_that_ask_at_once_share_its_slots(self):
+        root = self.clone('a-again')
+        self.git('remote', 'set-url', 'origin', self.git('remote', 'get-url', 'origin', cwd=self.root), cwd=root)
+        again = Machine(self, 'a-again', root, self.home, 'bot-token', 'robot')
+        for turn in range(3):
+            with self.subTest(turn=turn), ThreadPoolExecutor(2) as pool:
+                self.ready(101, 102, 103, 104)
+                plans = [(self.a, self.listed(self.a, (101, 'Ready'), (102, 'Ready'))), (again, self.listed(again, (103, 'Ready'), (104, 'Ready')))]
+                waves = [self.said(0, one.result()) for one in [pool.submit(self.wave, machine, 'take', '--cards', path) for machine, path in plans]]
+                self.assertEqual((sum(len(wave['cards']) for wave in waves), len(self.locked())), (2, 2))
+                for (machine, _), wave in zip(plans, waves):
+                    for card in wave['cards']:
+                        machine.data('claim', 'release', config=card['config'])
 
     def test_nothing_free_is_no_error(self):
         self.ready(101)

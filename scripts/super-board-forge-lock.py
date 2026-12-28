@@ -952,7 +952,7 @@ def join(adapter, account, common):
     if not board.bot():
         refuse(forge, 'a lock needs a bot: set notifications.bot_identity')
     where, block = Path(common) / 'super-board/locks' if common else folder(forge), board.gitlab()
-    identity = adapter.token_file().with_suffix('.worker.json')
+    identity = adapter.identity_file()
     machine = worker(forge, identity) if identity.exists() else {'worker_id': None, 'bot': board.bot()}
     account = account or (lambda: ask(adapter, machine))
     host = urlsplit(block['url']).hostname

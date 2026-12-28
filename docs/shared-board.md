@@ -28,8 +28,8 @@ would clear the claims of the others, so update all machines first.
 | `auto_takeover` | `false` | No other value is accepted |
 | `bots` | | The bot of every machine. Never one bot on two machines |
 
-It also needs `worker_backend: "workflow"`, host `claude`, `max_workers` of 1 or more (per machine)
-and `notifications.bot_identity`. Without `merge_policy.default` a person merges every change; `"auto"`
+It also needs `worker_backend: "workflow"`, host `claude`, `max_workers` of 1 or more (per machine,
+all its clones of the project together) and `notifications.bot_identity`. Without `merge_policy.default` a person merges every change; `"auto"`
 lets the robot merge.
 
 **Machine A.** In its clone, signed in to `glab` as a Maintainer:

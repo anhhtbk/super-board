@@ -42,7 +42,7 @@ def attach(adapter):
     """Put the check in front of an adapter's writes, when its board is shared."""
     lock = adapter.forge.load('super-board-forge-lock.py')
     if lock.settings(adapter.forge, adapter.board.config).enabled:
-        identity = adapter.token_file().with_suffix('.worker.json')
+        identity = adapter.identity_file()
         if identity.exists():
             adapter.board.machine = lock.worker(adapter.forge, identity)
         adapter.owner = Owner(adapter, lock)

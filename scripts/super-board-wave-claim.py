@@ -103,6 +103,14 @@ class Wave:
         """The issues this clone holds and still keeps alive."""
         return [row for row in self.locks.local() if row['name'].startswith('issue-') and row['supervised']]
 
+    def of_this_machine(self):
+        """How many cards this machine works on, in all its clones. A clone sees the others by their locks on the remote;
+        a stale one there is not counted: nothing works on that card any more."""
+        mine, known = self.locks.account['worker_id'], {row['claim']['claim_id'] for row in self.locks.local()}
+        others = [row for row in self.locks.list() if row['name'].startswith('issue-') and row['claim'] and row['claim']['worker_id'] == mine
+                  and row['claim']['claim_id'] not in known and not row['stale']]
+        return len(self.here()) + len(others)
+
     # ── stop ────────────────────────────────────────────────────────────
     def stop_mark(self, run):
         return self.locks.folder.parent / 'stops' / run
@@ -231,8 +239,13 @@ class Wave:
 
     # ── take ────────────────────────────────────────────────────────────
     def take(self):
+        # One clone of this machine at a time, or two would count the same free slots.
+        with self.adapter.owner.lock.flock(self.adapter.identity_file().with_suffix('.slots')):
+            return self.take_cards()
+
+    def take_cards(self):
         run = self.args.run or str(uuid.uuid4())
-        slots = max(0, self.adapter.board.config['max_workers'] - len(self.here()))
+        slots = max(0, self.adapter.board.config['max_workers'] - self.of_this_machine())
         wave = {'run': run, 'slots': slots, 'cards': [], 'skipped': [], 'person': [], 'unknown': []}
         for card in self.plan():
             if len(wave['cards']) + len(wave['unknown']) >= slots:
