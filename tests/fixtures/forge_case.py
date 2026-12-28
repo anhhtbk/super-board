@@ -33,7 +33,7 @@ class ForgeCase(unittest.TestCase):
                     if not key.startswith(('SB_', 'SUPER_', 'BUILD_LOOP_', 'GH_', 'GIT_', 'GITLAB_', 'GLAB_', 'GL_'))}
         self.env.update(PATH=f'{self.bin}{os.pathsep}{os.environ["PATH"]}', FAKE_GH_LOG=str(self.log),
                         FAKE_GH_RULES=str(self.rules_file), FAKE_GLAB_LOG=str(self.log), FAKE_GLAB_STATE=str(self.gitlab_file), HOME=str(self.home),
-                        SB_GITHUB_HALT_FILE=str(self.halt),
+                        SB_GITHUB_HALT_FILE=str(self.halt), GIT_CONFIG_NOSYSTEM='1',  # no keychain helper of this machine
                         SB_GITHUB_RETRY_DELAY='0', PYTHONDONTWRITEBYTECODE='1')
         self.rules()
         self.run_cmd('git', 'init', '-q', '-b', 'main', check=True)
