@@ -543,7 +543,10 @@ def main() -> int:
         return reason_for(reasons.get(n, ""))
 
     # ── header ──
-    proj = cfg["project"]
+    if cfg.get("forge") == "gitlab":  # its board has no number and no title of its own
+        board = cfg["gitlab"]["project"]
+    else:
+        board = f"{cfg['project']['title']} (#{cfg['project']['number']})"
     mode_label = "human-approves" if cfg.get("human_approves_merge") else "auto-merge"
     tg = cfg.get("truth_gate", "off")
     tt = cfg.get("truth_threshold", 70)
@@ -555,7 +558,7 @@ def main() -> int:
     )
     max_workers = cfg.get("max_workers", 3)
 
-    print(f"📊 super-board · {proj['title']} (#{proj['number']})")
+    print(f"📊 super-board · {board}")
     print("─" * 80)
     print(f"config: {config_slug}   labels: qa · bug · feature   base: {cfg.get('base_branch', '?')}")
     print(f"mode:   {mode_label:<22} truth gate: {gate_label}")

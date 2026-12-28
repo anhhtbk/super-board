@@ -107,7 +107,6 @@ class Status(SetupCase):
 
     def show(self, machine=None):
         machine = machine or self.a
-        self.configure(machine, project={'title': 'Lab', 'number': 1})
         result = machine.session.run(sys.executable, ROOT / 'scripts/super-board-status.py', Path(machine.board).stem)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
@@ -124,6 +123,9 @@ class Status(SetupCase):
             self.assertRegex(text, rf'#101 +build +{owner}.* held \d+s · seen \d+s ago')
             self.assertTrue(all(len(line) <= 80 for line in text.splitlines()), text)
         self.assertEqual([call for call in self.written() if call[0] != 'ASSIGN'], [])
+
+    def test_the_header_names_the_gitlab_project(self):
+        self.assertEqual(self.show().splitlines()[0], '📊 super-board · group/team/app')
 
     def test_it_says_when_it_cannot_know(self):
         self.git('commit', '-q', '--allow-empty', '-m', 'Not a claim', cwd=self.a.root)
