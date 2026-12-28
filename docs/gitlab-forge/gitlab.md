@@ -98,7 +98,7 @@ Lost is exit 11. Both sides losing is normal; the card waits for the next wave. 
 - **Only a bot claims.** On a personal account `bot_identity` stays empty: no claim, no sweep, and only one orchestrator may run.
 - **A board runs in one place at a time.** Two machines on one bot cannot be told apart, and the startup sweep removes the other machine's claims. The exception is a board with `distributed.enabled: true`, where every machine has its own bot and a lock per card: [ADR 0004](../adr/0004-gitlab-shared-board-lock-is-a-git-ref.md), [how to use it](../shared-board.md).
 - The board does not touch a card that has an assignee. To hand it to the board, unassign it. `run` prints how many cards it skipped for this.
-- If a person assigns a card to themselves while an agent works on it, the current wave finishes, possibly including the merge. `super-board stop` stops it at once. `change merge` does not check claims.
+- If a person assigns a card to themselves while an agent works on it, the current wave finishes, possibly including the merge. `super-board stop` stops it at once. `change merge` does not check who is assigned. On a shared board it does check the locks: it needs the claim of the issue and the merge lock of the target branch, and sends nothing without both (66, or 79 when one is lost).
 - `issue release` uses `REMOVE` with the bot's own name, so it is safe to repeat. It runs at the end of a wave for every card, closed ones included; in `super-board stop`, with `--best-effort`; and in the startup sweep. A run that halts with 79 keeps its claims.
 
 ## 4. Merging

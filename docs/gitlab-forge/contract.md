@@ -17,8 +17,8 @@ The interface every super-board script, skill and hook uses to reach a forge (Gi
 |---|---|
 | `card list` | Every card with its column, in board order. `--item-list` picks the `gh project item-list` read on GitHub and does nothing on GitLab. With `--best-effort` GitHub reads at most 2,000 cards and leaves `url`, `id` and `assignees` null |
 | `card status N` | The column of one card; 3 when it is not on the board |
-| `card add N` | Put an issue on the board in the first column. Returns `{"id"}`, null on GitLab |
-| `card move N <column>…` | Move a card already on the board. With `--id <card id>` it takes several columns and uses the first the board has, 3 when it has none; `--ids` passes the `ids` of `board inspect --columns`, plus `project` from `board inspect --id`, so they are not read again |
+| `card add N` | Put an issue on the board in the first column. Returns `{"id"}`, null on GitLab. On a shared board also `status`, the column it is in |
+| `card move N <column>…` | Move a card already on the board. With `--id <card id>` it takes several columns and uses the first the board has, 3 when it has none; `--ids` passes the `ids` of `board inspect --columns`, plus `project` from `board inspect --id`, so they are not read again. On a shared board `--from <column>` says where the caller saw the card ([below](#shared-boards)) |
 | `issue get N` | One issue |
 | `issue list` | Issues by `--state` and `--label`. With `comments` it returns every open issue and its last 8 comments, for the dependency graph |
 | `issue history` | Every issue, open and closed, with its body, for duplicate checks. No cap |
@@ -56,11 +56,34 @@ The interface every super-board script, skill and hook uses to reach a forge (Gi
 | `repo raw-url --sha <sha> <path>…` | Image URLs pinned to a commit ([§8](#8-raw-image-urls)) |
 | `user permission <user>` | A user's role on the repo |
 | `auth status` | `{"login"}`: who the CLI works as; 66 when it is not logged in |
-| `auth bot` | GitLab: create the bot, or issue it a new token. `--maintainer` gives that role instead of Developer; a role is never lowered |
+| `auth bot` | GitLab: create the bot, or issue it a new token. `--maintainer` gives that role instead of Developer; a role is never lowered. `--as <bot>`, on a shared board: which of `distributed.bots` this machine is; it also writes the machine's identity |
 | `auth renew` | GitLab: renew the bot token |
 | `board inspect` | Read-only check of everything that needs the network. Returns `login`, `role`, `expires_at`, `merge_role` (the least role that may merge into `base_branch`), `can_create_bot`, `problems` (each with `check`, `problem`, `fix`), `warnings` and `advice`; any problem exits 66 and still prints this. `--access` stops after the login, the project and the role. GitHub has only the three options below: without one it exits 64. `--columns` returns only `{"columns": [names], "ids": {"field", "options": {name: id}}}`; `ids` is null on GitLab. `--id` returns `{"id"}` of the board, null on GitLab. `--title <t>` returns `{"project": {"owner", "number"}}` of the board with that title, 3 when there is none, `{"project": null}` on GitLab |
 | `board setup` | Create what the board is missing; safe to run again |
 | `help --lane <lane>` | What a lane agent must know ([§6](#6-prose-prompts-and-permissions)) |
+
+### Shared boards
+
+Only on a GitLab board with `distributed.enabled: true`; [how to use it](../shared-board.md). Without it nothing here applies.
+
+| Verb | Job |
+|---|---|
+| `lock list` | Every lock of the project: `[{"name", "state", "oid", "claim", "stale", "handle", "reason"}]` |
+| `lock inspect` | One of them, by `--issue N` or `--target <branch>`; `ABSENT` when there is none |
+| `lock probe` | Can the bot create, renew and delete a lock here? Only says what it would do without `--apply` |
+| `lock recover` | For a Maintainer: give back the lock of a machine that died. Needs `--expected-oid` and `--reason`; changes something only with `--apply --old-worker-stopped <worker id>` |
+| `claim take N` | Lock one issue for this session and assign the bot: `--run`, `--stage`, `--column`, `--head`. Prints `{"iid", "config", "claim_id", "run_id", "stage", "column", "change", "checkpoint"}`; `config` is the `--config` of every later call for this card |
+| `claim stage <stage>` | Which lane works now |
+| `claim checkpoint` | A note on the issue with what another machine needs to go on |
+| `claim merge N --head <sha> --owner <pid>` | Lock the target branch, for the merge gate only |
+| `claim merge-end` | Give that lock back. 79 while nobody knows whether the change was merged |
+| `claim yield --column <c>` | Checkpoint, move, unassign, unlock |
+| `claim release` | Unassign and unlock |
+
+- Every write needs `--config`, and is sent only while the lock it belongs to is still ours.
+- A write to a card the caller has not claimed takes that card's lock for this one write. `card move` then needs `--from`, or it is 66; `issue comment`, `issue label` and `issue close` take it when the caller has it. The column is read under the lock: when the card has left it, that is 11 with `{"state": "CHANGED"}`, and nothing is sent.
+- The JSON of a refusal has a `state`: `BUSY` and `CHANGED` exit 11, `INVALID` 66, `DENIED` 69, `LOST` and `UNKNOWN` 79. A 79 with a `state` ends the work on that card, one without it halts the run.
+- An assign, an unassign or a merge whose answer was lost, and which GitLab does not show, is `UNKNOWN`: the lock stays until a person has looked.
 
 `super-qa` finding a board by its title stays inside the GitHub adapter. On GitLab it reads the board from the config.
 
@@ -93,7 +116,7 @@ The interface every super-board script, skill and hook uses to reach a forge (Gi
 |---|---|---|
 | 0 | Done | |
 | 3 | Not found: issue, change, column, label, or a card not on the board | Handle it for that card |
-| 11 | `issue claim` lost | Normal. Leave the card for the next wave; no halt file |
+| 11 | `issue claim` lost; on a shared board also a card that another machine holds, or that has changed | Normal. Leave the card for the next wave; no halt file |
 | 64 | Called wrongly, or refused locally before anything was sent | Fix the call; the run goes on |
 | 66 | Config: bad `forge`, conflicting configs, missing or bad token, wrong identity | Stop and fix the config |
 | 69 | The forge returned an error or clearly refused | Handle it for that card; do not resend a write |

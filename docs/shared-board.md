@@ -29,8 +29,8 @@ would clear the claims of the others, so update all machines first.
 | `bots` | | The bot of every machine. Never one bot on two machines |
 
 It also needs `worker_backend: "workflow"`, host `claude`, `max_workers` of 1 or more (per machine,
-all its clones of the project together) and `notifications.bot_identity`. Without `merge_policy.default` a person merges every change; `"auto"`
-lets the robot merge.
+all its clones of the project together) and `notifications.bot_identity`. Without
+`merge_policy.default` a person merges every change; `"auto"` lets the robot merge.
 
 **Machine A.** In its clone, signed in to `glab` as a Maintainer:
 
@@ -175,14 +175,16 @@ and start from step 2.
 | Limit | What it means for you |
 |---|---|
 | A person merges with the web button, or `glab` | No lock is asked. Do not merge by hand while a gate runs on that branch |
-| Raw writes | A hook stops `git push` and writing `glab` calls in Claude Code while this clone holds a claim. It catches slips: a script, another terminal or a call it cannot read gets past it. `SB_ALLOW_RAW_PUSH=1` turns it off |
+| Raw writes | A hook stops `git push` and writing `glab` calls in Claude Code while this clone holds a claim, or has lost one whose session is still open. It catches slips: a script, another terminal or a call it cannot read gets past it. `SB_ALLOW_RAW_PUSH=1` turns it off |
+| A lock is lost, or the process that renews it dies | Every write through the forge module is refused from then on. The lane agent is told to stop, not killed: it lives inside your Claude session and may go on with local work until its next forge call |
+| Two moves between a look and a write | A card that left a column and came back to it looks unchanged to `--from` |
 | A push that arrives after its machine gave up on it | It can leave a lock without an owner. It turns stale; recover it |
 | Two machines find the same bug | Both can file it. Creating an issue takes no lock |
 | Uncommitted work, or a Claude session that died | The card keeps its lock. Commit or discard, then run `finish` or `stop` on that machine |
 | Virtual machines cloned with the same hardware id | A copied identity is not noticed until both hold a lock as the same bot. Give each clone its own bot |
 | SHA-1 repositories only | A repository in SHA-256 format does not work |
 | GitLab did not answer a write | When nobody can tell whether it was done, that run halts, or that card stops with its lock kept. A person looks |
-| A merge without an answer | The gate keeps both locks and never sends it twice |
+| A merge without an answer | Both locks stay, `claim merge-end` refuses with 79, and it is never sent twice |
 | All cards merge into `base_branch` | One merge at a time. A card that finds it busy waits in Review for the next wave |
 | Migrations | The gate never runs one on a shared board: exit 8 with the command for a person |
 | Clocks | `stale` compares clocks of two machines. Keep them in sync |
