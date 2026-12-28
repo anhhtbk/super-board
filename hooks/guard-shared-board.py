@@ -3,7 +3,9 @@
 
 A board is shared when its config has distributed on. A claim is live from the moment a card is
 taken until its lock is given back, and the forge CLI checks that lock before every write. A
-`git push` or a `glab` that writes would go past the check, so both are denied until then.
+`git push` or a `glab` that writes would go past the check, so both are denied until then. A claim
+that was lost counts for as long as the session that took it runs: its lanes may still be at work,
+and another machine may have the card.
 
 Reads are allowed (`git fetch`, `git push --dry-run`, `glab mr view`, a `glab api` GET), and so is
 everything when no board here is shared or no claim is live. A person's own terminal is not
@@ -29,13 +31,19 @@ HARMLESS = {"help", "version", "auth", "config", "completion", "check-update", "
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?^\s*\2\s*$", re.S | re.M)
 
 
-def splitter():
-    """segments() of the push guard, which is installed beside this one."""
-    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "guard-protected-push.py")
-    spec = importlib.util.spec_from_file_location("guard_protected_push", path)
+def load(*names):
+    """The first of these scripts that is there, by its path from this folder."""
+    home = os.path.dirname(os.path.realpath(__file__))
+    path = next(path for path in (os.path.join(home, name) for name in names) if os.path.isfile(path))
+    spec = importlib.util.spec_from_file_location("beside_the_guard", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.segments
+    return module
+
+
+def splitter():
+    """segments() of the push guard, which is installed beside this one."""
+    return load("guard-protected-push.py").segments
 
 
 def commands(command, cwd, segments, depth=0):
@@ -112,14 +120,27 @@ def read(path):
         return {}
 
 
+def counts(saved):
+    """Is this claim live, or lost by a session that still runs?"""
+    if saved.get("state") != "LOST":
+        return saved.get("state") != "RELEASED"
+    try:
+        owner = saved["owner"]
+        # Installed, the scripts are in bin/; in super-board's own repo in scripts/.
+        since = load("../bin/super-board-forge-lock.py", "../scripts/super-board-forge-lock.py").started(owner["pid"])
+        return since in ("", owner["started"])
+    except Exception:
+        return False  # not a journal of ours, or no lock script here: that must not block a clone for ever
+
+
 def claims(cwd):
-    """The locks this clone holds, by name, when a board here is shared."""
+    """The claims of this clone that count, by name, when a board here is shared."""
     where = common_dir(cwd)
     if len(where) < 2:
         return []
     found = [read(path) for path in glob.glob(os.path.join(glob.escape(where[0]), "super-board/locks/*.json"))]
     live = sorted({"#%s" % saved["claim"].get("iid") for saved in found
-                   if isinstance(saved.get("claim"), dict) and saved.get("state") not in ("RELEASED", "LOST")})
+                   if isinstance(saved.get("claim"), dict) and counts(saved)})
     boards = {root: glob.glob(os.path.join(glob.escape(root), ".claude/super-board/configs/*.json")) for root in (os.path.dirname(where[0]), where[1])}
     shared = any((read(path).get("distributed") or {}).get("enabled") is True for paths in boards.values() for path in paths)
     return live if shared else []
@@ -136,7 +157,7 @@ def check(command, cwd):
             continue
         held = claims(folder) if folder else []
         if held:
-            return ("Blocked: this clone holds the claim of %s on a board that several machines share, and a raw %s would "
+            return ("Blocked: this clone holds the claim of %s, or lost it while its session runs on, on a board that several machines share. A raw %s would "
                     "write without checking that the claim is still yours.\n"
                     "Use the forge CLI with the claim's own config instead:\n"
                     "  .claude/bin/super-board-forge.py change push --worktree <folder> --config <claim config>\n"

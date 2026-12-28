@@ -60,6 +60,17 @@ class Guard(OwnerCase):
         self.a.data('claim', 'release', config=config)
         self.assertEqual(self.ask('git push'), '')
 
+    def test_a_lost_claim_blocks_until_its_session_has_ended(self):
+        """Then most of all: another machine may have the card, and the lane that lost it is still at work."""
+        config = self.claim()
+        self.lose()
+        self.assertEqual(self.a.forge('issue', 'comment', '101', '--body', 'x', config=config).returncode, 79)
+        self.assertEqual([row for row in self.a.locks_local()], [])
+        for command in ('git push', 'glab mr merge 3'):
+            self.assertIn('#101', self.ask(command), command)
+        self.a.session.end()
+        self.assertEqual(self.ask('git push'), '', 'the journal of a session that has ended blocks nobody')
+
     def test_what_it_cannot_read_stops_nothing(self):
         done = self.run_cmd(sys.executable, HOOK, input='no json', env=self.a.env, cwd=self.a.root)
         self.assertEqual((done.returncode, done.stdout), (0, ''))
