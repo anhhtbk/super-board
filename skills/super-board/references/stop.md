@@ -67,7 +67,7 @@ Nothing else. Stop is intentionally tolerant — its job is to bring the system 
 - **Does not touch worktrees** under `.claude/worktrees/` or the legacy `.worktrees/` location. A legacy board worktree halts the next run until inspected/moved to the canonical folder; cleanup never force-removes it.
 - **Does not touch branches or PRs.** Both persist. State lives on the board — cards stay in whichever column they were in when stopped.
 - **Does not modify the config.** A stopped run is not a deactivated config; `.claude/super-board/active` is preserved.
-- **Does not bypass the assignee mutex.** It releases the mutex, then kills. If the forge is unreachable, release is best-effort and the orphan-scan + reap-on-next-start covers the gap.
+- **Does not bypass the assignee mutex.** It releases the mutex, then kills. If the forge is unreachable, release is best-effort and the next run's start sweep covers the gap (not on a shared board).
 
 ## Resume = run (no separate verb)
 
@@ -108,7 +108,7 @@ Per the cardinal orchestrator/worker rule:
 | Symptom | Cause | Recovery |
 |---|---|---|
 | The stop comment fails | login expired or network blip | Comments are best-effort. The kill + lock cleanup still happens. Manually note the stop in the issue later if needed. |
-| Assignee release fails (exit 69) | rate limit or auth | The next `super-board run` startup runs `reap_finished_locks` which sweeps stale assignees idempotently. No manual action needed. |
+| Assignee release fails (exit 69) | rate limit or auth | The next `super-board run` takes the bot off every Ready, Building, QA, Review and Blocked card before it dispatches (workflow: precondition 6; claude-p: `release_leftover_claims`). People stay on. No manual action needed. A shared board has no such sweep: [run-workflow.md → Shared board](run-workflow.md#shared-board). |
 | Worker PID survives SIGKILL | extremely rare (kernel-level stuck process) | `ps aux \| grep claude -p` to confirm, then escalate via OS tools. |
 | Stop reports "nothing to stop" but `ps` shows live workers | dispatcher and workers were started by a different repo / different inflight dir | Run stop in the right repo OR `pkill -f 'super-board-run\.sh'` manually + `pkill -f 'claude -p .*super-board'`. |
 

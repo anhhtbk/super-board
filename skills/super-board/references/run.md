@@ -661,7 +661,7 @@ The dispatcher MUST also:
 1. **Claim BEFORE spawning the worker** — `try_claim_assignee` runs in the dispatcher and only proceeds to `nohup claude -p` if it wins the assignee write. Closes the cold-start race.
 2. **Write a local in-flight lock** — `.claude/super-board/inflight/<issue-N>` contains the worker PID. `top_card_in_column` skips any issue with a live lock even if the assignee write hasn't propagated yet.
 3. **Cap one worker per lane** — track `BUILD_PID` / `QA_PID` / `REVIEW_PID`; do not dispatch to a lane whose prior PID is still alive.
-4. **Reap stale locks each tick** — `reap_finished_locks` removes any lock whose PID no longer exists.
+4. **Reap stale locks each tick** — `reap_finished_locks` removes any lock whose PID no longer exists. A crash can also leave the bot on a card with no lock file: once at start, `release_leftover_claims` takes it off Ready, QA, Review and Blocked cards. People stay on.
 5. **Orphan-scan on startup** — refuse to start if any `claude -p .*super-board run` worker is already running from a prior crashed dispatcher.
 6. **One board read per tick** — `card list` once per tick, not per column lookup.
 
@@ -714,7 +714,8 @@ usual template — and, per §4, a `blocked-by:` line.
 ### The wave-start sweep
 
 Before planning any wave, `super-board-wave-plan.sh` reports five lists the orchestrator must act on
-**before** launching:
+**before** launching. A leftover claim hides a card from all five, so the crash sweep of
+[run-workflow.md](run-workflow.md) precondition 6 comes first, `Blocked` included:
 
 - **`sweep`** — `Blocked` cards whose blockers have all closed. Move each to `Ready` and comment
   naming what cleared it (`clearedBy` carries the numbers). They then join this very wave.

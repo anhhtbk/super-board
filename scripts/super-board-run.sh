@@ -137,9 +137,11 @@ log() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$RUN_MANIFEST"; }
 PROJECT_ITEMS_JSON=""
 fetch_project_items() {
   # One board read per tick; all column lookups read from this cache.
+  # Assignees go in as plain logins: the filters below compare them with the bot's.
   local fresh
   fresh=$(forge card list | jq '
-    {items: [ .[] | {id, status, title, labels: [(.labels // [])[].name], content: {type, number, title, url}} ]}') || return $?
+    {items: [ .[] | {id, status, title, labels: [(.labels // [])[].name],
+                     content: {type, number, title, url, assignees: [(.assignees // [])[].login]}} ]}') || return $?
   PROJECT_ITEMS_JSON="$fresh"
 }
 
@@ -556,7 +558,7 @@ Next: builder (next tick${branch:+, continues on the branch})" >/dev/null 2>&1 |
 $(echo "$PROJECT_ITEMS_JSON" | jq -r --arg bot "$BOT_LOGIN" '
     .items[]
     | select(.status == "Building" and .content.type == "Issue")
-    | select(((.content.assignees // []) - [$bot]) | length == 0)
+    | select(((.content.assignees // []) | map(ascii_downcase)) - [$bot | ascii_downcase] | length == 0)
     | [(.content.number | tostring), (.id // "")] | @tsv')
 EOF
 }
@@ -566,6 +568,30 @@ DISPATCH_COUNT=0
 REAP_COUNT=0
 LANDED_COUNT=0
 DISPATCH_LOG=""
+
+release_leftover_claims() {
+  # Run start only. A run that crashed leaves the bot on its card, and every
+  # selection skips a card with an assignee. Take the bot off, Blocked included;
+  # people stay on, and nothing else on the card changes. Building belongs to
+  # reclaim_stranded_building.
+  local issue login
+  [ -n "$BOT_LOGIN" ] || return 0
+  while IFS=$'\t' read -r issue login; do
+    [ -n "$issue" ] || continue
+    issue_locked "$issue" && continue
+    # 3 = the issue is gone. Any other failure ends the run, its reason on stderr.
+    forge_write issue release "$issue" --bot "$login" >/dev/null || continue
+    log "↩ leftover claim: took the bot off #${issue}"
+  done <<EOF
+$(echo "$PROJECT_ITEMS_JSON" | jq -r --arg bot "$BOT_LOGIN" '
+    .items[]
+    | select(.content.type == "Issue" and (.status | IN("Ready", "QA", "Review", "Blocked")))
+    | .content.number as $n
+    | (.content.assignees // [])[]
+    | select(ascii_downcase == ($bot | ascii_downcase))
+    | [($n | tostring), .] | @tsv')
+EOF
+}
 
 # Sourced by the gate tests (`SB_LIB_ONLY=1 . scripts/super-board-run.sh`) to exercise
 # the helpers above without starting a run. Executing the script normally is unaffected.
@@ -626,6 +652,7 @@ reap_finished_locks
 # ───────────────────────────── main loop ─────────────────────────────
 gh_rate_guard
 fetch_project_items
+release_leftover_claims
 reclaim_stranded_building; fetch_project_items
 INITIAL_READY=$(column_count "Ready")
 log "initial Ready count: $INITIAL_READY"
