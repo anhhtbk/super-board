@@ -19,6 +19,7 @@ SKIP = '^refs/heads/sb-lock/*'
 
 
 def enabled(config):
+    """Do several machines share this board? The scripts that load no forge module ask the config the same way."""
     block = config.get('distributed')
     return isinstance(block, dict) and block.get('enabled') is True
 
@@ -255,8 +256,9 @@ class Recovery:
         for bot in seen['remove']:
             if bot in self.adapter.assigned(number, bot, 'REMOVE')['assignees']:
                 self.owner.unverified(f'{bot} is still assigned to #{number}')
-        self.adapter.leave_note(number, f'[orchestrator] [report] recovered\n\n{self.person} gave back the lock of worker {old["worker_id"]}, which has stopped.\n'
-                                f'- Why: {self.args.reason}\n- Old claim: {self.args.expected_oid}, {old["stage"]}, last heartbeat {old["heartbeat_at"]}\n'
-                                f'- Taken off: {", ".join(seen["remove"]) or "nobody"}\n- Recovery: {mine}')
+        self.adapter.leave_note(number, f'[orchestrator] [report] ✅ recovered · {old["stage"]}\n'
+                                f'Did: {self.person} gave back the lock of worker {old["worker_id"]}, which has stopped. Why: {" ".join(self.args.reason.split())}\n'
+                                f'✅ Done: old claim {self.args.expected_oid}, last heartbeat {old["heartbeat_at"]}. Taken off: {", ".join(seen["remove"]) or "nobody"}. Recovery claim {mine}\n'
+                                'Next: none')
         if not any(mine in note['body'] for note in self.adapter.read('evidence', 'issues', number)):
             self.owner.unverified(f'the note about the recovery is not on #{number}')

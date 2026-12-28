@@ -720,7 +720,7 @@ until then. If your host ends a command sooner, run the gate in the background, 
         return {'applied': True, **self.locks().probe()}
 
     def lock_recover(self, args):
-        if not hasattr(self, 'owner') or not self.board.config['distributed'].get('enabled'):
+        if not self.forge.load('super-board-forge-shared.py').enabled(self.board.config):
             self.fail(self.forge.CONFIG, 'lock recover is for a shared board, one with distributed on')
         return self.forge.load('super-board-forge-shared.py').Recovery(self, args).run()
 
@@ -1041,7 +1041,7 @@ until then. If your host ends a command sooner, run the gate in the background, 
         """Is this board shared by several machines? Then the bot of this one is settled here: --as, what its identity
         says, or the config, and always one of distributed.bots."""
         board = self.board
-        if not (board.config.get('distributed') or {}).get('enabled'):
+        if not self.forge.load('super-board-forge-shared.py').enabled(board.config):
             return self.fail(self.forge.USAGE, '--as is for a shared board, one with distributed on; here notifications.bot_identity names the bot') if name else False
         if board.machine and name and board.machine['bot'].lower() != name.lower():
             self.fail(self.forge.CONFIG, f'this machine already works as {board.machine["bot"]} ({self.identity_file()})')

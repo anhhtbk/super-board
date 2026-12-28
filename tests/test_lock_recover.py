@@ -88,6 +88,9 @@ class Issue(RecoverCase):
         note = self.issue()['notes'][-1]['body']
         for text in ('the laptop fell into the sea', 'ann', oid, self.claimed(oid)['worker_id']):
             self.assertIn(text, note)
+        lines = note.splitlines()
+        self.assertRegex(lines[0], r'^\[orchestrator\] \[report\] ✅ \S', 'the Lane status format of writing-standard.md')
+        self.assertEqual([line.split(':')[0] for line in lines[1:]], ['Did', '✅ Done', 'Next'])
         rows = [json.loads(line) for line in (self.a.root / '.git/super-board/locks/log.jsonl').read_text().splitlines()]
         row = next(row for row in rows if row['event'] == 'RECOVERED')
         self.assertEqual((row['oid'], row['worker_id']), (oid, self.claimed(oid)['worker_id']))

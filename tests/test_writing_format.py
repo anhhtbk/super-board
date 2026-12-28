@@ -9,6 +9,7 @@ Run directly:  python3 tests/test_writing_format.py
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
@@ -188,6 +189,20 @@ def test_comment_examples_follow_the_header():
             checked += 1
     assert checked >= 6, f"expected comment samples, checked {checked}"
     assert author_notes == 1, "expected one shared author-note example"
+
+
+def test_checkpoint_is_what_the_forge_cli_writes():
+    """The forge CLI reads its own notes back, so the documented shape and the written one must not part."""
+    [block] = re.findall(r"^````\n(<!-- super-board:checkpoint .*?)^````$", STANDARD, flags=re.M | re.S)
+    mark, header, _, *rest = block.splitlines()
+    assert COMMENT_HEADER.match(header), f"bad checkpoint header: {header}"
+    assert (rest[0], rest[-1]) == ("```json", "```"), "a checkpoint ends with one JSON block"
+    source = (ROOT / "scripts" / "super-board-forge-claim.py").read_text(encoding="utf-8")
+    assert f"MARK = '{mark}'" in source, f"the CLI writes another marker than {mark}"
+    before, after = header.split("build")
+    assert f"{before}{{saved[\"stage\"]}}{after}\\n" in source, f"the CLI writes another header than {header}"
+    fields = re.findall(r"'(\w+)': ", source.split("saved = {", 1)[1].split("}\n", 1)[0])
+    assert list(json.loads("".join(rest[1:-1]))) == fields, f"the CLI writes the fields {fields}"
 
 
 def test_block_template_uses_the_header():

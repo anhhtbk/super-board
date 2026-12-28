@@ -598,8 +598,7 @@ def main() -> int:
                 )
 
     # ── locks, on a board that several machines share ──
-    shared = cfg.get("distributed")
-    if isinstance(shared, dict) and shared.get("enabled"):
+    if forge.load("super-board-forge-shared.py").enabled(cfg):
         print()
         print("▎Locks  (every machine)")
         print("\n".join(lock_lines(config_path)))
