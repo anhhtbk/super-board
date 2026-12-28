@@ -129,6 +129,18 @@ class Taking(OwnerCase):
         self.assertExit(0, self.take())
         self.assertEqual((self.issue()['assignees'], list(self.refs())), (['robot'], [PREFIX + 'issue-101']))
 
+    def test_an_assign_nobody_knows_the_end_of_keeps_the_lock(self):
+        """The answer is lost and the card does not show the bot: it may still be on its way."""
+        self.fault({'match': 'issueSetAssignees', 'times': 1, 'down': True})
+        result = self.take()
+        self.assertExit(79, result)
+        self.assertEqual((json.loads(result.stdout)['state'], list(self.refs()), self.a.halt.exists()), ('UNKNOWN', [PREFIX + 'issue-101'], False))
+        self.assertEqual([what for what, _ in self.written()], ['ASSIGN'], 'nothing is tried again, and nothing is taken back')
+        # A person has looked, and gives it back with the config of the claim.
+        [config] = (self.root / '.git/super-board/claims').glob('*')
+        self.assertExit(0, self.a.forge('claim', 'release', config=config))
+        self.assertEqual(self.refs(), {})
+
     def test_without_a_session_nothing_is_claimed(self):
         """A command nobody waits for has no Claude session above it, so nobody would renew for it."""
         log = self.temp / 'orphan.log'
@@ -463,6 +475,12 @@ class Ending(Claimed):
         self.update(101, assignees=['ann'])
         self.assertExit(0, self.a.forge('claim', 'release', config=self.claimed))
         self.assertEqual((self.issue()['assignees'], self.refs(), self.written()), (['ann'], {}, []))
+
+    def test_release_keeps_the_lock_when_nobody_knows_whether_the_bot_is_off(self):
+        self.fault({'match': 'issueSetAssignees', 'times': 1, 'down': True})
+        result = self.a.forge('claim', 'release', config=self.claimed)
+        self.assertExit(79, result)
+        self.assertEqual((json.loads(result.stdout)['state'], list(self.refs())), ('UNKNOWN', [PREFIX + 'issue-101']))
 
     def test_release_keeps_the_lock_when_the_bot_is_still_there(self):
         self.fault({'match': 'issueSetAssignees', 'after': True, 'set': {'issue': 101, 'assignees': ['robot']}})

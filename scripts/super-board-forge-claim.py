@@ -225,6 +225,8 @@ class Owner:
                 if now != {'state': 'OPEN', 'column': args.column, 'assignees': [self.board.bot()]}:
                     self.changed(f'#{args.number} changed while it was assigned: {now["state"]} in {now["column"]}, assigned to {", ".join(now["assignees"]) or "nobody"}')
             except self.forge.ForgeError:
+                if self.board.unsettled:  # the assign may still arrive, so the claim stays
+                    raise
                 self.leave(args.number)
                 locks.release(handle)
                 path.unlink()

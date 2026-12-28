@@ -588,12 +588,19 @@ until then. If your host ends a command sooner, run the gate in the background, 
         self.halt(f'{unknown}: {problem}')
 
     def assigned(self, number, name, mode):
-        """assign, and the card afterwards. A lost answer does not matter: the card tells."""
+        """assign, and the card afterwards. When the answer was lost the card tells, but only that it was done:
+        what it does not show may still be on its way."""
+        before, lost = self.board.unsettled, None
         try:
             self.assign(number, name, mode)
         except Unclear as problem:
+            lost = problem
             print(f'[forge] the answer to a change of the assignee was lost: {problem}', file=sys.stderr)
-        return self.read('now', number)
+        now = self.read('now', number)
+        if lost and (name in now['assignees']) != (mode == 'APPEND'):
+            self.owner.unverified(f'nobody knows whether {name} was {"assigned to" if mode == "APPEND" else "taken off"} #{number}: {lost}')
+        self.board.unsettled = before
+        return now
 
     def assign(self, number, name, mode):
         """APPEND or REMOVE one person, and nobody else."""
