@@ -314,7 +314,8 @@ reported as skipped and does not change the completed product work.
 
 Only when the config has `distributed.enabled: true`: several machines, each with its own bot, run one
 GitLab board. A lock per card in the remote keeps them apart; the forge module takes, checks and
-beats it. Everything above holds, except for the steps below. Two configs are in play:
+beats it. Everything above holds, except for the steps below. Set up:
+[onboard-gitlab.md → Shared board](onboard-gitlab.md#shared-board). Two configs are in play:
 
 - **the board's config**: the planner, `super-board-wave-claim.py`, and your own writes between waves.
 - **a card's claim config**: `config` on each card that `take` returns. Only that card's lanes use it.

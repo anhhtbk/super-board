@@ -118,7 +118,8 @@ After "Write everything", in this order:
 2. The rest of the list in onboard.md.
 3. With a bot: `$F auth bot --config <config>` (`--maintainer` when step 4 said so). It works with the
    user's login, and creates only what is missing: a second time, or on a second machine, it finds the
-   same bot. "The username is taken" → ask for another one, write it in the config, run it again.
+   same bot. That is for moving the board, not for running it in two places. On a shared board every
+   machine has its own bot: see "Shared board" below. "The username is taken" → ask for another one, write it in the config, run it again.
    Exit 69 without a clear reason → run it again; it looks first.
 4. `$F board inspect --config <config>`, now as the bot. Exit 66 → show the fixes; no 🎉 until it exits 0.
 
@@ -132,8 +133,24 @@ screen: the `url` from step 3.
 | "Keep all" on a finished setup | Step 1, `$F board setup`, `$F board inspect`, the pings, the self-check |
 | `inspect` warns that the token ends within 30 days | Board stopped: `$F auth renew` |
 | The token has expired, was revoked, or is not on this machine | The user's login: `$F auth bot` |
-| `check` is `identity` | The token file is of another account: `$F auth bot` writes the right one |
+| `check` is `identity` | The token file is of another account: `$F auth bot` writes the right one. On a shared board: this machine has no identity yet, `$F auth bot --as <bot>` |
+| Another machine should run this board too | "Shared board" below |
 | `auth renew` ended without an answer | It has removed the old token, since using that again would revoke the new one: `$F auth bot` |
+
+## Shared board
+
+Only when the user asks for several machines on one board. Every run is stopped, and every machine has
+this version. NEVER turn it on during a run.
+
+1. Ask for one bot name per machine. Add `"distributed": {"enabled": true, "protocol": 1, "bots": ["<bot of A>", "<bot of B>"]}`
+   to the config, commit it, and have the other machines pull.
+2. On each machine, with the user's login: `$F auth bot --as <its bot> --config <config>`. NEVER copy a token or a
+   `.worker.json` from another machine. "Exists already and this machine has no token of it" → a new name in `bots`.
+3. `git config --add remote.origin.fetch '^refs/heads/sb-lock/*'`.
+4. `$F board inspect --config <config>`, then `$F lock probe --apply --config <config>`. Exit 66 → show the fixes.
+5. Say in one line: CI kept outside the repository and Jenkins must leave out `sb-lock/**`.
+
+Without `merge_policy.default` a person merges every change here. Say so.
 
 The answers file has `"gitlab": {"login", "url", "project"}` in place of `github`, and
 `"bot": {"username", "maintainer"}` or `"bot": null`.

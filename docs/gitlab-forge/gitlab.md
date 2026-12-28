@@ -96,7 +96,7 @@ Lost is exit 11. Both sides losing is normal; the card waits for the next wave. 
 
 - Claim first, then move the card.
 - **Only a bot claims.** On a personal account `bot_identity` stays empty: no claim, no sweep, and only one orchestrator may run.
-- **A board runs in one place at a time.** Two machines on one bot cannot be told apart, and the startup sweep removes the other machine's claims. Document this.
+- **A board runs in one place at a time.** Two machines on one bot cannot be told apart, and the startup sweep removes the other machine's claims. The exception is a board with `distributed.enabled: true`, where every machine has its own bot and a lock per card: [ADR 0004](../adr/0004-gitlab-shared-board-lock-is-a-git-ref.md), [how to use it](../shared-board.md).
 - The board does not touch a card that has an assignee. To hand it to the board, unassign it. `run` prints how many cards it skipped for this.
 - If a person assigns a card to themselves while an agent works on it, the current wave finishes, possibly including the merge. `super-board stop` stops it at once. `change merge` does not check claims.
 - `issue release` uses `REMOVE` with the bot's own name, so it is safe to repeat. It runs at the end of a wave for every card, closed ones included; in `super-board stop`, with `--best-effort`; and in the startup sweep. A run that halts with 79 keeps its claims.
@@ -161,7 +161,7 @@ Only a `done` comment counts, after a request that names the exact SHA and scope
 | Role | Developer. Maintainer only when the robot may merge and the target branch requires it; say so before granting it. Never loosen a protected branch |
 | No Maintainer role | A bot cannot be created; stay on the user's account |
 | Token | Scope `api` (enough for the API and for pushing), 365 days, one file per project under `~/.config/super-board/`, mode 0600, never printed. It is plain text on disk; the user's `glab` login stays untouched |
-| Machines | Each has its own token for the same bot |
+| Machines | Each has its own token for the same bot, to move the board between them. On a shared board each has its own bot |
 | Wrong identity | `run` compares `GET /user` with `bot_identity`, only when that is set. A mismatch exits 66 and points to onboard |
 | Less than 30 days left | `run` and onboard warn and print the renewal command. Nothing renews by itself |
 | Expired | `run` does not start. Onboard issues a new token for the same bot |

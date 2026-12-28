@@ -64,6 +64,7 @@ Two security skills come with every install, and they stay separate:
 Claude Code's built-in `/security-review` is left as it is.
 
 Running from Codex or OpenCode? See [supported hosts](docs/hosts.md) for tested versions, sign-in and gaps.
+Several people on one GitLab board? See [one board, several machines](docs/shared-board.md).
 
 Optional post-run learning can delegate an already installed `calibrate` skill after
 verified selected work completes. It applies only to explicitly permitted existing

@@ -24,10 +24,14 @@ A GitLab config names its project in place of the `project` and `repo.remote` ke
 { "forge": "gitlab", "gitlab": { "url": "https://gitlab.example.com", "project": "group/team/app" } }
 ```
 
+A board runs in one place at a time. On GitLab it can also be shared by several machines, each with its
+own bot: [One board, several machines](shared-board.md).
+
 The installer itself is downloaded from GitHub, whichever forge the board is on.
 
 ## Tests
 
 `bash tests/run-safety.sh` needs no network: `tests/fixtures/fake_glab.py` answers as GitLab did.
 `python3 tests/live/test_gitlab.py` runs against a real GitLab; `tests/live/gitlab_case.py` says
-what it needs. Run it before you open a PR that touches the GitLab adapter.
+what it needs. Run it before you open a PR that touches the GitLab adapter. A PR that touches the locks
+of a shared board also needs `tests/live/test_gitlab_shared.py`; [how](../tests/live/README.md).

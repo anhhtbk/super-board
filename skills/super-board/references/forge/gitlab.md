@@ -3,7 +3,8 @@
 Read this when the board is on GitLab and you need a detail that `super-board-forge.py` does
 not settle for you. Everything you do goes through its verbs; `help --lane <lane>` lists yours.
 A "PR" in the skills is a merge request here. Tried on GitLab CE 19.7 (the Free features).
-Setting up a board: [onboard-gitlab.md](../onboard-gitlab.md).
+Setting up a board: [onboard-gitlab.md](../onboard-gitlab.md). A **shared board** is one with
+`distributed.enabled: true`, run by several machines; without it nothing about locks applies.
 
 ## Differences
 
@@ -56,13 +57,14 @@ prints a token.
 |---|---|
 | The bot's token ends within 30 days | `super-board-forge.py auth renew`, with the board stopped |
 | It expired, was revoked, or is not on this machine | `super-board-forge.py auth bot` |
+| Shared board: this machine has no identity yet | `super-board-forge.py auth bot --as <bot>`, with a bot no other machine uses |
 
 ## The bot
 
 Without a bot, super-board works as the person: a `done` from an agent then looks like one from
 them, no card is claimed, and only one run may work on the board. The bot is a service account of
 the one project, with the Developer role. It needs Maintainer only when the target branch lets
-nobody else merge.
+nobody else merge. A shared board needs one bot per machine.
 
 `change push` pushes as the bot. A plain `git push` pushes as the person, so never use it in a lane.
 
@@ -73,11 +75,25 @@ nobody else merge.
 - An issue has one assignee, and that is the claim. `issue claim` exits 11 when anyone is there. In
   a race both sides can lose; the card waits for the next wave.
 - The board leaves a card with an assignee alone. To hand it over, unassign it.
-- A board runs in one place at a time. Two machines with the same bot cannot be told apart.
+- A board runs in one place at a time, unless it is shared. Two machines with the same bot cannot be told apart.
+
+## A shared board
+
+- The claim is a lock branch, `sb-lock/v1/issue-<n>`; the assignee only shows it. `lock list` says who holds what.
+- A write for a card needs that card's claim config, and checks the lock first. Exit 11: another machine
+  has it. Exit 79 with `"state": "LOST"` or `"UNKNOWN"`: this card stops, the others go on.
+- NEVER delete, take or move a lock, also not a stale one. A person runs `lock recover`.
+- A lane started by hand and `/ui-refine-loop` hold no claim: their writes are refused.
+- Creating an issue takes no lock, so two machines can file the same bug.
+
+For the orchestrator: [run-workflow.md → Shared board](../run-workflow.md#shared-board). For people, with setup,
+recovery and limits: `docs/shared-board.md` in the super-board repository.
 
 ## Merging
 
 - The gate squashes, pins the reviewed commit, and never rebases or changes a project setting.
+- On a shared board it also locks the target branch. Exit 4: that branch is busy or moved. The card stays in
+  Review for the next wave.
 - Gate exit 10: GitLab does not merge it: a draft, open threads, or a pipeline the project requires.
   Exit 5: a conflict, or a rebase is needed. Exit 9: the bot may not merge into the branch, or the
   project never squashes.
