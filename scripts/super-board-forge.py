@@ -18,10 +18,13 @@ Verbs
   board setup                 GitLab: create the column labels and the issue board. Safe to repeat
   card list                   every card with its column; --item-list: see below
   card status <n>             the column of one card; 3 when it is not on the board
-  card add <n>                put an issue on the board; prints the card's id. --url: the issue's
+  card add <n>                put an issue on the board; prints the card's id. --url: the issue's. On a shared board
+                              also "status", its column, for the --from of the move that follows
   card move <n> <column>...   move a card. With --id <card id>: into the first of these columns
                               the board has; --ids: the ids of board inspect --columns, plus
                               "project" from board inspect --id
+                              On a shared board, --from <column>: where you saw the card. A card you have not claimed
+                              needs it, and 11 when it is somewhere else by now. issue comment, label and close take it too
   issue get <n>               one issue
   issue list                  by --state open|closed|all, --label <l>, --limit n (default 100).
                               With comments: every open issue and its last 8 comments
@@ -368,6 +371,7 @@ STAGES = ('build', 'qa', 'review', 'merge')
 NUMBER = (('number',), {'type': positive})
 STEP = [(('--tests',), {'default': ''}), (('--next',), {'required': True})]
 BOT = (('--bot',), {})
+SEEN = (('--from',), {'dest': 'seen', 'metavar': 'COLUMN'})
 LIMIT = (('--limit',), {'type': positive, 'default': 100})
 EDIT = (('--edit',), {'type': comment_id})
 BODY = [(('--body',), {}), (('--body-file',), {}), EDIT]
@@ -404,18 +408,18 @@ VERBS = {
     'card list': ('card', True, [(('--item-list',), {'action': 'store_true'})]),
     'card status': (None, True, [NUMBER]),
     'card add': (None, True, [NUMBER, (('--url',), {})]),
-    'card move': (None, True, [NUMBER, (('columns',), {'nargs': '+'}), (('--id',), {}), (('--ids',), {'type': json.loads, 'default': {}})]),
+    'card move': (None, True, [NUMBER, (('columns',), {'nargs': '+'}), (('--id',), {}), (('--ids',), {'type': json.loads, 'default': {}}), SEEN]),
     'issue get': ('issue', True, [NUMBER]),
     'issue list': ('issue', True, [(('--state',), {'choices': ('open', 'closed', 'all'), 'default': 'open'}), LIMIT, (('--label',), {})]),
     'issue history': ('issue', True, []),
     'issue create': (None, True, DRAFT),
     'issue edit': (None, True, [NUMBER, (('--title',), {}), (('--body-file',), {})]),
     'issue comments': (None, True, [NUMBER]),
-    'issue comment': (None, True, [NUMBER, *BODY]),
-    'issue label': (None, True, [NUMBER, (('--add',), {'action': 'append', 'default': []}), (('--remove',), {'action': 'append', 'default': []})]),
+    'issue comment': (None, True, [NUMBER, *BODY, SEEN]),
+    'issue label': (None, True, [NUMBER, (('--add',), {'action': 'append', 'default': []}), (('--remove',), {'action': 'append', 'default': []}), SEEN]),
     'issue claim': (None, True, [NUMBER, BOT, (('--no-read-back',), {'action': 'store_true'})]),
     'issue release': (None, True, [NUMBER, BOT]),
-    'issue close': (None, True, [NUMBER, (('--dropped',), {'action': 'store_true'})]),
+    'issue close': (None, True, [NUMBER, (('--dropped',), {'action': 'store_true'}), SEEN]),
     'label ensure': (None, True, [(('name',), {}), (('--color',), {'required': True})]),
     'change list': ('change', True, [(('--state',), {'choices': ('open', 'merged', 'closed', 'all'), 'default': 'open'}), LIMIT,
                                        (('--head-prefix',), {}), (('--search',), {})]),

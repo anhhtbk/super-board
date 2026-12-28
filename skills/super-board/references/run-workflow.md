@@ -326,10 +326,10 @@ beats it. Everything above holds, except for the steps below. Set up:
 | Precondition 3, worktrees | A worktree of a card in `locked` or `person` is not yours to remove |
 | Precondition 6, crash sweep | **Skip it.** An assignee may be another machine's bot. NEVER run `issue claim` or `issue release`, and never take a bot off a card because no process of it runs here |
 | 2 · Plan | The planner also prints `locked`: cards other machines hold. Report them; touch none |
-| 2 · Sweep, resume, refreshApproval, flag, stranded | Same writes, with the board's config: each takes that card's lock for the moment of the write. Exit 11 → another machine has it: skip the card and report it. `stranded` holds only cards nobody has locked |
+| 2 · Sweep, resume, refreshApproval, flag, stranded | Same writes, with the board's config and `--from <the column the plan shows>`: `card move <N> Ready --from Building` for a stranded card, `--from Blocked` for a swept or resumed one. Each takes that card's lock for the moment of the write and looks whether it is still there; a move without `--from` exits 66. Move first, then comment and label with `--from <the new column>`. Exit 11 → another machine has the card (`BUSY`) or it went on (`CHANGED`): skip it and report it, NEVER retry with another `--from`. `stranded` holds only cards nobody has locked |
 | 3 · Claim | `take`, below |
 | 4 · Launch | `cards` = the cards of `take`, with `config`, `claim_id` and `resume` untouched, plus the hydrated bodies |
-| 5 · Reconcile, release | `finish`, below |
+| 5 · Reconcile, release | `finish`, below. A card whose change a person merged: `card move <N> Done --from <column>`, which closes the issue too |
 | Stop | `stop`, below |
 
 **Take.** Save the planner's output to a file and run
@@ -341,7 +341,7 @@ plan's order until this machine's `max_workers` slots are full.
 - `skipped` → another machine has the card, or it changed since the plan. Report it. It is no failed
   wave: it counts neither for `rebuild_cap` nor for the 3-waves gate.
 - `person` → work a person has to look at first. Move the card to Blocked with the Block template
-  (🙋, `reason` as it stands). When the person agrees with the commit, the next take gets
+  (🙋, `reason` as it stands), with `--from <its status in the plan>`. When the person agrees with the commit, the next take gets
   `--accept <N>=<sha>`. For a `refreshApproval` card you moved to Review, give the changed head the
   same way: the Reviewer looks at it.
 - `unknown` → nobody could verify the claim. It keeps its lock; report the reason.

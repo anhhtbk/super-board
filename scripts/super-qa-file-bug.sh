@@ -265,8 +265,10 @@ echo "$QA_BOARD" > "$BOARD_TMP"
 BOARD_CONFIG=(--config "$BOARD_TMP")
 [ "$(echo "$QA_BOARD" | jq -r .project)" != null ] || BOARD_CONFIG=()
 promote() {
-  local item_id column rc=0
-  item_id=$(forge card add "$ISSUE_N" --url "$(echo "$ISSUE" | jq -r .url)" ${BOARD_CONFIG[@]+"${BOARD_CONFIG[@]}"} | jq -r .id) || return $?
+  local added item_id from column rc=0
+  added=$(forge card add "$ISSUE_N" --url "$(echo "$ISSUE" | jq -r .url)" ${BOARD_CONFIG[@]+"${BOARD_CONFIG[@]}"}) || return $?
+  item_id=$(echo "$added" | jq -r .id) || return $?
+  from=$(echo "$added" | jq -r '.status // empty')  # a shared board only: its move has to say where the card was
   # The requested name first, then the conventional aliases. A QA bug arrives
   # WITH a repro and evidence, so Ready is an honest fallback for it — unlike a
   # reviewer-filed refactor, which has neither and must wait for lint.
@@ -274,7 +276,7 @@ promote() {
   # Without this, a board whose columns do not include `Bug` lost every finding
   # to exit 71. Observed on a real board on 2026-08-20, whose Status options are
   # Todo/Ready/Building/QA/Review/Done/Blocked — no `Bug` among them.
-  column=$(forge card move "$ISSUE_N" "$TARGET_COLUMN" Bug Ready Todo Backlog Triage --id "$item_id" ${BOARD_CONFIG[@]+"${BOARD_CONFIG[@]}"} | jq -r .status) || rc=$?
+  column=$(forge card move "$ISSUE_N" "$TARGET_COLUMN" Bug Ready Todo Backlog Triage --id "$item_id" ${from:+--from "$from"} ${BOARD_CONFIG[@]+"${BOARD_CONFIG[@]}"} | jq -r .status) || rc=$?
   if [ "$rc" -eq 3 ]; then
     echo "warn: no '${TARGET_COLUMN}' column and no alias (Bug, Ready, Todo, Backlog, Triage) on the Status field" >&2
   elif [ "$rc" -eq 0 ] && [ "$column" != "$TARGET_COLUMN" ]; then

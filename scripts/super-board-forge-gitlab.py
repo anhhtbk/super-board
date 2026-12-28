@@ -817,9 +817,8 @@ until then. If your host ends a command sooner, run the gate in the background, 
         return {'state': state(issue['state']), 'column': self.column(number, issue['state'], issue['labels']), 'assignees': [user['username'] for user in issue['assignees']]}
 
     def card_add(self, args):
-        if not self.read('labels_of', args.number)[2]:
-            self.place_card(args.number, 'Backlog', self.read('columns'))
-        return {'id': None}
+        column = self.read('labels_of', args.number)[2] or self.place_card(args.number, 'Backlog', self.read('columns'))
+        return {'id': None, **({'status': column} if hasattr(self, 'owner') else {})}
 
     def card_move(self, args):
         if len(args.columns) != 1 and not args.id:

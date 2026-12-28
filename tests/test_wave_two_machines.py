@@ -14,7 +14,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'fixtures'))
-from wave_case import FREE, ROOT, Barrier, WaveCase, issue  # noqa: E402
+from wave_case import FREE, ROOT, Barrier, WaveCase, issue, new_id  # noqa: E402
 
 FORGE = '.claude/bin/super-board-forge.py'
 AFTER = {'build': 'QA', 'qa': 'Review', 'review': 'Done'}
@@ -165,6 +165,18 @@ class TwoMachines(WaveCase):
 
     def owner(self, number):
         return self.issue(number)['assignees'], self.locked().get(number)
+
+    def test_t16_a_stranded_card_that_went_on_meanwhile_is_not_put_back(self):
+        """Between the plan of one machine and the write it leads to, the other one takes the card and hands it over."""
+        self.update(101, labels=['status::building', 'feature'])
+        self.assertEqual([card['number'] for card in self.planned(self.b)[1]['stranded']], [101])
+        config = self.a.data('claim', 'take', '101', '--run', new_id(), '--stage', 'build', '--column', 'Building')['config']
+        back = ('card', 'move', '101', 'Ready', '--from', 'Building')
+        self.assertEqual(self.said(11, self.b.forge(*back))['state'], 'BUSY')
+        self.a.data('card', 'move', '101', 'QA', config=config)
+        self.a.data('claim', 'release', config=config)
+        self.assertEqual(self.said(11, self.b.forge(*back))['state'], 'CHANGED')
+        self.assertEqual((self.issue(101)['labels'].count('status::qa'), self.owner(101)), (1, ([], None)))
 
     def test_t16_a_card_stopped_on_one_machine_is_finished_on_the_other(self):
         # Each machine takes a card and works until its Tester is in the middle of the tests.

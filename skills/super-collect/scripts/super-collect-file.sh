@@ -168,13 +168,15 @@ done
 [ -n "$HOLD" ] || die "${BOARD_NAME} has no holding column (Backlog, Todo, To do, Triage, Inbox) — refusing: the filers would fall back to Ready" 65
 
 place() { # $1 = issue number, $2 = its url. A failure is exit 71 for this card, not a halt.
-  local item_id project
+  local added item_id from project
   forge run check || return $?
-  item_id=$(forge card add "$1" --url "$2" --best-effort | jq -r .id) || return 1
+  added=$(forge card add "$1" --url "$2" --best-effort) || return 1
+  item_id=$(echo "$added" | jq -r .id) || return 1
+  from=$(echo "$added" | jq -r '.status // empty')  # a shared board only: its move has to say where the card was
   forge run check || return $?
   project=$(forge board inspect --id --best-effort | jq -r .id) || return 1
   forge run check || return $?
-  forge card move "$1" "$HOLD" --id "$item_id" --ids "$(echo "$COLUMNS_JSON" | jq -c --arg p "$project" '.ids + {project: $p}')" --best-effort >/dev/null
+  forge card move "$1" "$HOLD" --id "$item_id" ${from:+--from "$from"} --ids "$(echo "$COLUMNS_JSON" | jq -c --arg p "$project" '.ids + {project: $p}')" --best-effort >/dev/null
 }
 
 tag() { # $1 = issue number, rest = labels; best-effort

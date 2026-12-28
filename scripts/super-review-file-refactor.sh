@@ -202,9 +202,11 @@ ISSUE_N=$(echo "$ISSUE" | jq -r .number)
 # So: try the requested name, then the known aliases, and only give up after all
 # of them miss.
 place_card() {
-  local item_id column rc=0
+  local added item_id from column rc=0
   local -a candidates
-  item_id=$(forge card add "$ISSUE_N" --url "$(echo "$ISSUE" | jq -r .url)" | jq -r .id) || return $?
+  added=$(forge card add "$ISSUE_N" --url "$(echo "$ISSUE" | jq -r .url)") || return $?
+  item_id=$(echo "$added" | jq -r .id) || return $?
+  from=$(echo "$added" | jq -r '.status // empty')  # a shared board only: its move has to say where the card was
   # The requested name first, then the conventional aliases for "not started".
   # Ordered by intent: a holding column beats Ready, because a card filed by a
   # reviewer has no acceptance criteria and Ready feeds the build lane directly.
@@ -219,7 +221,7 @@ place_card() {
   else
     candidates=("$COLUMN" "Backlog" "Todo" "To do" "Triage" "Inbox")
   fi
-  column=$(forge card move "$ISSUE_N" "${candidates[@]}" --id "$item_id" | jq -r .status) || rc=$?
+  column=$(forge card move "$ISSUE_N" "${candidates[@]}" --id "$item_id" ${from:+--from "$from"} | jq -r .status) || rc=$?
   if [ "$rc" -eq 3 ]; then
     echo "warn: this board has no '${COLUMN}' column and none of the usual aliases" >&2
     echo "warn: (Backlog, Todo, To do, Triage, Inbox) — #${ISSUE_N} is on the board with NO status," >&2

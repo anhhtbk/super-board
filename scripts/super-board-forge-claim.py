@@ -102,19 +102,26 @@ class Owner:
         elif verb in ('change create', 'change push', 'change merge'):
             self.refuse(f'{verb} is for #{number} and needs the claim of that issue. Nothing was sent')
         else:
-            around = self.visiting(number, claim)
+            seen = getattr(args, 'seen', None)
+            if verb == 'card move' and not seen:
+                self.refuse(f'#{number} is not claimed here, so card move needs --from <column>, where you saw it: another machine may have moved it since. Nothing was sent')
+            around = self.visiting(number, claim, seen)
         with around:
             yield
 
     @contextmanager
-    def visiting(self, number, claim):
+    def visiting(self, number, claim, seen=None):
         """Write once to a card nobody here has claimed, under its own lock: one try, no wait, and given back at once.
+        seen: the column the caller found it in; nothing is sent when it has left that one.
         When nobody knows what became of the write the lock stays, for a person to look at."""
         locks = self.locks
         stage = locks.open(claim['handle'])[1]['stage'] if claim else 'build'
         handle = locks.acquire(locks.issue(number), run_id=claim['run_id'] if claim else str(uuid.uuid4()), stage=stage, owner_pid=os.getpid())
         try:
             with self.using(handle):
+                now = self.adapter.read('now', number)['column'] if seen else None
+                if now != seen:
+                    self.changed(f'#{number} is in {now or "no column"}, not in {seen}. Nothing was sent')
                 yield
         except BaseException as problem:
             if self.board.unsettled or self.sent and getattr(problem, 'code', None) in (None, self.forge.HALTED):

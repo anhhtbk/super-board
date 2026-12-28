@@ -275,6 +275,30 @@ class AnotherCard(Claimed):
                 self.assertEqual((json.loads(result.stdout)['state'], self.written()), ('BUSY', []))
         self.assertEqual(sorted(self.refs()), [PREFIX + 'issue-101', PREFIX + 'issue-102'])
 
+    def test_a_card_that_left_the_column_the_caller_saw_is_not_written_to(self):
+        """A plan is minutes old: the lock is free again, but the card went on."""
+        b = self.second()
+        self.a.data('card', 'move', '101', 'Building', config=self.claimed)
+        self.a.data('card', 'move', '101', 'QA', config=self.claimed)
+        self.a.data('claim', 'release', config=self.claimed)
+        self.calls()
+        for verb in ('card move 101 Ready', 'issue label 101 --add bug', 'issue comment 101 --body x', 'issue close 101'):
+            with self.subTest(verb):
+                result = b.forge(*verb.split(), '--from', 'Building')
+                self.assertExit(11, result, 'is in QA, not in Building')
+                self.assertEqual((json.loads(result.stdout)['state'], self.written(), self.refs()), ('CHANGED', [], {}))
+        self.assertFalse(b.halt.exists())
+        self.assertEqual(b.data('card', 'move', '101', 'Ready', '--from', 'QA'), {'status': 'Ready'})
+        self.assertEqual(self.refs(), {})
+
+    def test_a_move_has_to_say_where_the_caller_saw_the_card(self):
+        self.calls()
+        for config in (self.claimed, self.a.board):
+            result = self.a.forge('card', 'move', '102', 'Ready', config=config)
+            self.assertExit(66, result, '--from')
+            self.assertEqual((json.loads(result.stdout)['state'], self.written(), self.changed(PREFIX + 'issue-102')), ('INVALID', [], []))
+        self.a.data('card', 'move', '101', 'Building', config=self.claimed)  # the lock of a claim says it already
+
     def test_the_lock_stays_only_when_nobody_knows_what_became_of_the_write(self):
         for name, code, fault, left in (('refused', 69, {'status': 403}, 1), ('no answer', 79, {'after': True, 'down': True}, 2)):
             with self.subTest(name):
