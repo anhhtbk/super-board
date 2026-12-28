@@ -35,7 +35,7 @@ of GitLab. Two machines are two clones on one computer, each with its own HOME, 
 | T05 | A release waits for a write or a renewal that is under way | `test_lock_core.py` Holding | 1 |
 | T06 | A lost answer is looked up, never guessed | `test_lock_core.py` LostAnswers, `test_lock_supervisor.py` | 1 |
 | T07 | A refusal or an expired login is no lost race | `test_lock_core.py` Refusals, `test_lock_supervisor.py` | 1 |
-| T08 | A killed supervisor stops its worker; a stale lock stays taken | `test_lock_supervisor.py`, `test_lock_core.py` | 1 |
+| T08 | Once its supervisor is killed a worker may write nothing more; a stale lock stays taken | `test_lock_supervisor.py`, `test_lock_core.py` | 1 |
 | T09 | Of two people who recover one lock, one does | `test_lock_core.py` Recovery, `test_lock_recover.py` TwoOperators | 5 |
 | T10 | Stopping one machine leaves the other at work; a stale plan moves no card | `test_wave_claim.py` Stop, `test_ownership.py` AnotherCard | 1 |
 | T11 | The next machine goes on at the same branch, change and commit | `test_wave_claim.py` Continue, `test_ownership.py` Handover | 1 |
