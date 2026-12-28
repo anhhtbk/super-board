@@ -124,11 +124,13 @@ Run the same preconditions as `run.md` §Preconditions, minus PID checks:
       `super-board-codex-lane.sh` process belongs to this repo. If a legacy run is detected,
       remove the lock just created and stop — the legacy run won.
 6. Crash-recovery sweep (the workflow backend's equivalent of the legacy
-   reaper): with no wave running, strip `bot_identity` from any
-   Review/QA/Ready/Building card that still carries it
-   (`.claude/bin/super-board-forge.py issue release <n>`). A crashed
-   orchestrator releases nothing — leaked assignees make the planner skip
-   those cards forever and the board silently stops draining.
+   start sweep): with no wave running, strip `bot_identity` from any
+   Review/QA/Ready/Building/Blocked card that still carries it
+   (`.claude/bin/super-board-forge.py issue release <n>`). Only the bot comes
+   off, NEVER a person; the card's column, comments and block reason stay. A
+   crashed orchestrator releases nothing — leaked assignees make the planner
+   skip those cards forever, a Blocked one never resumes, and the board
+   silently stops draining.
 7. Database reach: for every env in `migrations.allowed_envs` with a command, run its read-only
    `migrations.checks[env]` (e.g. `supabase migration list --db-url …`). A failure halts the run
    with the check's error — a broken URL caught here costs nothing; caught at merge time it
