@@ -12,6 +12,7 @@ import unittest
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'fixtures'))
+from lock_case import Barrier  # noqa: E402
 from owner_case import FORGE, FREE, PREFIX, PROJECT, ROOT, OwnerCase, change, forge, issue, new_id, note  # noqa: E402
 
 
@@ -154,19 +155,32 @@ class Taking(OwnerCase):
         self.assertEqual((self.written(), self.changed()), ([], []))
 
     def test_of_two_machines_one_gets_the_card(self):
-        """T03: both planned the same card and claim it at the same moment."""
+        """T03: both planned the same card and claim it at the same moment. Each clone has its own slug for the project."""
         b = self.second()
-        with ThreadPoolExecutor() as pool:
-            results = list(pool.map(lambda machine: self.take(machine=machine), (self.a, b)))
-        self.assertEqual(sorted(result.returncode for result in results), [0, 11], [result.stderr for result in results])
-        winner = (self.a, b)[[result.returncode for result in results].index(0)]
-        self.assertEqual(self.issue()['assignees'], [winner.bot])
-        self.assertEqual([body['names'] for what, body in self.written() if what == 'ASSIGN'], [[winner.bot]], 'the loser wrote nothing')
-        self.assertEqual(list(self.refs()), [PREFIX + 'issue-101'])
-        # Later on it is the lock that keeps the card, whatever the assignee says.
-        self.update(101, assignees=[])
-        loser = b if winner is self.a else self.a
-        self.assertExit(11, self.take(machine=loser))
+        self.assertEqual([machine.board.stem for machine in (self.a, b)], ['lab-a', 'lab-b'])
+        for turn in range(5):
+            with self.subTest(turn=turn):
+                self.written()
+                gate = Barrier(2)
+                self.faults({'on': 'push', 'meet': gate.port, 'times': 2})
+                with ThreadPoolExecutor(2) as pool:
+                    both = [pool.submit(self.take, machine=machine) for machine in (self.a, b)]
+                    gate.gather()  # both have looked and are about to push
+                    self.assertEqual(self.refs(), {})
+                    self.faults()
+                    gate.open()
+                    results = [one.result() for one in both]
+                self.assertEqual(sorted(result.returncode for result in results), [0, 11], [result.stderr for result in results])
+                winner, loser = (self.a, b) if results[0].returncode == 0 else (b, self.a)
+                self.assertEqual(self.issue()['assignees'], [winner.bot])
+                self.assertEqual([body['names'] for what, body in self.written() if what == 'ASSIGN'], [[winner.bot]], 'the loser wrote nothing')
+                self.assertEqual(list(self.refs()), [PREFIX + 'issue-101'])
+                # Later on it is the lock that keeps the card, whatever the assignee says.
+                self.update(101, assignees=[])
+                self.assertExit(11, self.take(machine=loser))
+                config = json.loads(next(result for result in results if result.returncode == 0).stdout)['config']
+                winner.data('claim', 'release', config=config)
+                self.assertEqual(self.refs(), {})
 
 
 class Claimed(OwnerCase):

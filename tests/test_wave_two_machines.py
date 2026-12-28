@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """T16: one card goes Build, QA, Review across two machines, with a stop on the first in the middle of QA.
 
-Real: the planner, super-board-wave-claim.py, super-board-stop.sh, the forge module with its supervisors, git over
+Real: the planner, super-board-wave-claim.py, super-board-stop.sh, super-board-merge-gate.sh, the forge module with its supervisors, git over
 HTTP to one bare remote, and super-board-wave.js under node, which decides what runs next and writes every prompt.
 Simulated: GitLab (fake_glab.py) and the lane agents. An agent here is a function of this file. It runs the claim,
 worktree and finish commands its prompt gives it, word for word, and does the rest of a lane in the fewest verbs."""
@@ -96,7 +96,7 @@ class Wave:
         if kind == 'build':
             self.run(f'{FORGE} card move {number} Building {given}')
         if kind != 'review':
-            self.run(f'git -C {tree} commit -q --allow-empty -m "{kind} by {self.machine.bot}" && {FORGE} change push --worktree {tree} {given}')
+            self.run(f'echo {kind} >> {tree}/{number}.txt && git -C {tree} add {number}.txt && git -C {tree} commit -q -m "{kind} by {self.machine.bot}" && {FORGE} change push --worktree {tree} {given}')
             self.case.gitlab_sees()
             if kind == 'build':
                 self.run(f'echo "Closes #{number}" > "$HOME/body.md" && {FORGE} change create --title "Card {number}" --head issue-{number}-x --base main --body-file "$HOME/body.md" {given}')
@@ -106,10 +106,7 @@ class Wave:
         self.run(f'git worktree remove {tree}')
         if kind == 'review':
             change = self.case.change_of(number)
-            # What the merge gate does; its owner is the session here, as no gate process runs.
-            self.run(f'{FORGE} claim merge {change["iid"]} --head {change["sha"]} --owner {self.machine.session.process.pid} {given}')
-            self.run(f'{FORGE} change merge {change["iid"]} --sha {change["sha"]} {given}')
-            self.run(f'{FORGE} claim merge-end {given}')
+            self.run(f'.claude/bin/super-board-merge-gate.sh --pr {change["iid"]} --expect-head {change["sha"]} --lock-timeout 0 {given}')
             self.run(f'{FORGE} issue close {number} {given}')
         self.run(f'{FORGE} card move {number} {AFTER[kind]} {given}')
         return {'status': 'advanced', 'column': AFTER[kind], 'detail': 'ok'}
@@ -118,8 +115,7 @@ class Wave:
 class TwoMachines(WaveCase):
     def setUp(self):
         super().setUp()
-        self.settings['max_workers'] = 1
-        self.config(self.a.board.stem, self.a.root, **self.settings)
+        self.settings.update(max_workers=1, base_branch='main', merge_policy={'default': 'auto'})
         # The stop of a board alone looks for its processes on the whole machine. Never from a test.
         (self.bin / 'pgrep').write_text('#!/bin/sh\nexit 1\n')
         (self.bin / 'pgrep').chmod(0o755)
@@ -127,6 +123,10 @@ class TwoMachines(WaveCase):
         self.b, self.started = self.second(), Counter()
         for machine in (self.a, self.b):
             (machine.root / '.claude/bin').symlink_to(ROOT / 'scripts')
+            # The gate fetches with the login of the person here. The empty helper drops those of the system.
+            self.git('config', '--replace-all', 'credential.helper', '', cwd=machine.root)
+            self.git('config', '--add', 'credential.helper', '!f() { echo username=oauth2; echo password=bot-token; }; f', cwd=machine.root)
+            self.config(machine.board.stem, machine.root, **self.settings, repo={'path': str(machine.root)})
         self.git('commit', '-q', '--allow-empty', '-m', 'base', cwd=self.a.root)
         self.git('push', '-q', self.bare, 'HEAD:refs/heads/main', cwd=self.a.root)
         self.git('fetch', '-q', self.bare, 'main', cwd=self.b.root)
@@ -141,7 +141,10 @@ class TwoMachines(WaveCase):
         """The fake GitLab has no repository, so it is told which branches there are and at which commit."""
         state, heads = self.now(), {ref.removeprefix('refs/heads/'): sha for ref, sha in self.refs().items()}
         for change in state['changes']:
-            change['sha'] = heads[change['source_branch']]
+            sha = change['sha'] = heads[change['source_branch']]
+            git = lambda *args: self.git('--git-dir', self.bare, *args, f'main...{sha}')
+            change['diff'] = git('diff') + '\n'
+            change['files'] = [{'path': path, 'additions': int(more), 'deletions': int(less)} for more, less, path in (row.split('\t') for row in git('diff', '--numstat').splitlines())]
         self.gitlab({**state, 'branches': list(heads)})
 
     def planned(self, machine):
