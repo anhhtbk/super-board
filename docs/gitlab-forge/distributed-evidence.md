@@ -70,7 +70,7 @@ T09's 5 rounds are those of `test_lock_recover.py`. Also covered:
 
 ## Tests
 
-On `441bde4`, macOS, with these pages in place:
+On `398ffea`, macOS:
 
-- `bash tests/run-safety.sh` · exit 0, 89 suites
+- `bash tests/run-safety.sh` · exit 0, 90 suites. Four of them (`test_visual_*.py`) skipped themselves: no Chrome on that machine
 - `python3 tests/live/test_gitlab_shared.py` · not run
