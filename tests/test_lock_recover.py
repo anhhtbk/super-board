@@ -10,7 +10,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'fixtures'))
-from owner_case import FORGE, PREFIX, USERS, Machine, change, new_id  # noqa: E402
+from owner_case import PREFIX, USERS, Machine, change, new_id  # noqa: E402
 from test_shared_setup import SetupCase  # noqa: E402
 
 OLD = '2026-01-01T00:00:00Z'
@@ -203,11 +203,7 @@ class Merge(RecoverCase):
     def setUp(self):
         super().setUp()
         self.gitlab({**self.now(), 'changes': [change(41, 'Export', source_branch='issue-101-export', closes=[101], sha='a' * 40)]})
-        config = json.loads(Path(self.take(self.b)).read_text())
-        script = ('import importlib.util as u,sys; s=u.spec_from_file_location("f", sys.argv[1]); m=u.module_from_spec(s); s.loader.exec_module(m); l=m.connect(sys.argv[2]).locks(); '
-                  'l.acquire(l.target("main"), sys.argv[3], "merge", int(sys.argv[4]), iid=101, mr_iid=41, reviewed_head="a"*40, issue_claim_id=sys.argv[5])')
-        self.run_cmd(sys.executable, '-c', script, FORGE, self.b.board, config['claim']['run_id'], str(self.b.session.process.pid), config['claim']['claim_id'],
-                     env=self.b.env, cwd=self.b.root, check=True)
+        self.b.data('claim', 'merge', '41', '--head', 'a' * 40, '--owner', str(self.b.session.process.pid), config=self.take(self.b))
         self.merge = next(row['name'] for row in self.a.data('lock', 'list') if row['name'].startswith('merge-'))
         self.on = ('--target', 'main')
 
