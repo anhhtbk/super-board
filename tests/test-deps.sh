@@ -113,4 +113,16 @@ get 28 '.needsYouDone == false' || fail "#28: a 'done' before the 🙋 block mus
 get 26 '.runnable == false'     || fail "#26: done goes through resume, never the Ready sweep"
 get 2  '.needsYou == false and .needsYouDone == false' || fail "an ordinary card is not needsYou"
 
-echo "PASS: test-deps.sh (18 scenarios)"
+# 19 — `needs` carries the Needs: lines of Context as written, and of no other section.
+get 29 '.needs == ["env `OPENAI_API_KEY` · tool `ffmpeg`", "url https://staging.example.com"]' || fail "#29: wrong needs: $(echo "$OUT" | jq -c '.["29"].needs')"
+get 2  '.needs == []' || fail "#2 has no Needs line"
+
+# 20 — startable: a 🔐 card in Ready was put there by a person, so it may start. The
+#      sweep still leaves it alone (runnable), and a 🙋 card only goes through resume.
+get 30 '.startable == true and .runnable == false' || fail "#30: a person may drag a 🔐 card back to Ready"
+get 25 '.startable == false' || fail "#25 is a 🙋 card: never startable"
+get 2  '.startable == true'  || fail "#2 is free"
+get 4  '.startable == false' || fail "#4 is unreadable: never startable"
+get 20 '.startable == false' || fail "#20 waits on open #2"
+
+echo "PASS: test-deps.sh (20 scenarios)"

@@ -181,5 +181,22 @@
         }
       ]
     }
+  },
+  {
+    "number": 29,
+    "title": "needs, two lines",
+    "state": "OPEN",
+    "body": "## Context\n- **Where:** `/x`\n- **Needs:** env `OPENAI_API_KEY` · tool `ffmpeg`\n- **needs**: url https://staging.example.com\n- Needs a login\n\n## Fix\n- **Needs:** env `NOT_THIS`\n\n## Blocked by\n- None.\n"
+  },
+  {
+    "number": 30,
+    "title": "was credentials, body free",
+    "state": "OPEN",
+    "body": "## Blocked by\n- None.\n",
+    "comments": [
+      {
+        "body": "🔐\nblocked-by: -\n"
+      }
+    ]
   }
 ]

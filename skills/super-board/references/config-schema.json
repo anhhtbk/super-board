@@ -125,7 +125,6 @@
   "paths": {
     // `null` when the project has no PROJECT.md.
     "project_md": null,
-    "pre_flight_md": "docs/super-board/pre-flight.md",
     "runs_dir": "docs/super-board/runs"
   },
 

@@ -72,7 +72,7 @@ bounded receipt and delegate the external skill after normal final reconciliatio
 | Project + required columns exist | Halt: "Project / columns missing. Run `super-board onboard` to repair." |
 | Forge login valid (`auth status`; board readable) | Halt with its error. How to sign in again is in your forge's notes (`forge/<forge>.md` → "Signing in"). |
 | GitLab board: login, bot, rights and settings | Run `.claude/bin/super-board-forge.py board inspect --config <config>`. Exit 66: show each problem with its fix and halt, dispatch nothing. Exit 0: show its `warnings`. The bot's token ending soon is one, with the command that renews it. |
-| `pre-flight.md` all items `[✓]` | Halt: "Pre-flight incomplete — fix these: [list]." |
+| What the cards need is on this machine | No halt. The planner checks each card's `Needs:` line and lists what it lacks in `lacking` ("The wave-start sweep" below). The legacy runner does not plan, so before starting it run `super-board-wave-plan.sh` once and move every `lacking` card to Blocked. |
 | No issues missing ACs in active columns | Halt: "N issues need clarification. Run `super-board lint`." |
 | Clean git working tree on base branch | Halt: "Working tree dirty. Stash or commit before running." |
 | Legacy worktrees | If `.worktrees/issue-*` exists, halt before dispatch. Stop its worker, inspect/preserve edits, then `git worktree move` it to the matching `.claude/worktrees/` path. Never delete it as part of an upgrade. |
@@ -613,7 +613,7 @@ column.
 
 ```
 1. Refresh project items + column counts (`card list`)
-2. Re-validate preconditions (auth, pre-flight, columns)
+2. Re-validate preconditions (auth, columns)
 3. Downstream-first dispatch by lane capacity:
    ├─ Review has cards + Reviewer idle → dispatch top of Review
    ├─ QA has cards + Tester idle       → dispatch top of QA
@@ -674,7 +674,6 @@ The three locks (assignee, in-flight file, lane PID) are defense in depth: any o
 | `config.rebuild_cap` reached on same card + same root-cause hash | Move card to Blocked with full §4 template (reason 🛡), continue run |
 | No card progresses for 3 ticks AND no lane is idle | Halt, dump state |
 | Auth expires mid-run | Halt, ping user with refresh instruction |
-| Pre-flight check fails on re-validation | Halt with the specific missing item |
 | Merge conflict, or a stale branch the merge gate rejects | Move card to **`Ready`** with the `loop:rebase` label — NOT Blocked. See "The rebase pass" below |
 | User-defined time/budget window reached | Graceful halt: finish in-flight workers, no new dispatches |
 | Destructive action would be required (prod deploy, db drop, secret rotation) | Halt, never proceed; move card to Blocked with reason 🛡 |
@@ -713,8 +712,8 @@ usual template — and, per §4, a `blocked-by:` line.
 
 ### The wave-start sweep
 
-Before planning any wave, `super-board-wave-plan.sh` reports five lists the orchestrator must act on
-**before** launching. A leftover claim hides a card from all five, so the crash sweep of
+Before planning any wave, `super-board-wave-plan.sh` reports six lists the orchestrator must act on
+**before** launching. A leftover claim hides a card from all six, so the crash sweep of
 [run-workflow.md](run-workflow.md) precondition 6 comes first, `Blocked` included:
 
 - **`sweep`** — `Blocked` cards whose blockers have all closed. Move each to `Ready` and comment
@@ -734,7 +733,13 @@ Before planning any wave, `super-board-wave-plan.sh` reports five lists the orch
   Move it to **Review** and remove stale `needs-you:done` display labels. The Reviewer
   reviews the new code and lets the gate produce a new pinned request, then returns
   it to **Blocked** for a fresh human reply. This is not an approved resume.
-- **`flag`** — cards whose `## Blocked by` section could not be parsed. Leave them where they are
+- **`lacking`** — cards this machine cannot do: `missing` names each key, tool or address of the
+  ticket's `Needs:` line that is not here. They are not in `cards`. When this machine alone runs the
+  board, move each to `Blocked` with the Block template: 🔐, `Why blocked` = the `missing` items,
+  `Move back` = the column it came from, `blocked-by: -`. On a shared board (`distributed.enabled`)
+  only report them: another machine may have what is missing here, so NEVER move, comment on or
+  label them.
+- **`flag`** — cards whose `## Blocked by` section or `Needs:` line could not be parsed. Leave them where they are
   and comment asking for the line to be fixed, quoting the `why`. Never guess: a card treated as
   free on an unreadable line gets built against a base that does not have what it needs.
 

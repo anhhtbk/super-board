@@ -153,4 +153,22 @@ OUT19=$("$PLAN" --config <(echo "$NOCAP") --items "$ITEMS" --deps <(jq '.["21"].
 echo "$OUT19" | jq -e '[.refreshApproval[].number] == [21]' >/dev/null || fail "stale approval must get a fresh request"
 echo "$OUT19" | jq -e '[.resume[].number, .cards[].number, .sweep[].number] | index(21) == null' >/dev/null || fail "refresh is not permission to merge or build"
 
-echo "PASS: test-wave-plan.sh (19 scenarios)"
+# 20 — what this machine lacks. The card leaves `cards` before the cut, so it costs no
+#      slot, also when it is already in QA. It is reported, and in no other list.
+KEY=SB_TEST_KEY_NOBODY_HAS
+NEED=$(jq --arg n "env $KEY" '.["13"].needs=[$n] | .["12"].needs=["tool `jq`"]' "$DEPS")
+OUT20=$("$PLAN" --config <(jq '.max_workers = 2' "$CFG") --items "$ITEMS" --deps <(echo "$NEED"))
+echo "$OUT20" | jq -e '[.cards[].number] == [10,12]' >/dev/null || fail "#13 must not take a slot, got: $OUT20"
+echo "$OUT20" | jq -e --arg m "env $KEY: missing" '.lacking == [{number:13, title:.lacking[0].title, status:"QA", missing:[$m]}]' >/dev/null \
+  || fail "#13 must be reported with what is missing, got: $(echo "$OUT20" | jq -c .lacking)"
+OUT20=$(env "$KEY=x" "$PLAN" --config <(echo "$NOCAP") --items "$ITEMS" --deps <(echo "$NEED"))
+echo "$OUT20" | jq -e '.lacking == [] and ([.cards[].number] | sort == [10,12,13])' >/dev/null || fail "with the key the card is planned, got: $OUT20"
+
+# 21 — a card that waited for a person and stands in Ready again: a person put it there.
+#      In Blocked the same card stays (scenario 5), and a 🙋 card is never startable.
+OUT21=$("$PLAN" --config <(echo "$NOCAP") --items "$ITEMS" --deps <(jq '.["12"] += {runnable:false, humanGated:true, startable:true}' "$DEPS"))
+echo "$OUT21" | jq -e '[.cards[].number] | index(12) != null' >/dev/null || fail "#12 was dragged back to Ready and must be planned, got: $OUT21"
+OUT21=$("$PLAN" --config <(echo "$NOCAP") --items "$ITEMS" --deps <(jq '.["17"] += {runnable:false, humanGated:true, startable:true}' "$DEPS"))
+echo "$OUT21" | jq -e '[.sweep[].number] | index(17) == null' >/dev/null || fail "no robot moves a human-gated card out of Blocked, got: $OUT21"
+
+echo "PASS: test-wave-plan.sh (21 scenarios)"

@@ -104,6 +104,16 @@ protected-branch pattern that matches `sb-lock/*` must let the bots push, force 
 `stale` means that nobody renewed the lock for `stale_after_seconds`. The machine may be off, asleep or
 without network. It proves nothing, so no machine takes a stale lock.
 
+## Machines that are not the same
+
+A ticket can name the keys, tools and addresses its work needs, in the `Needs:` line of its Context.
+`/super-board lint` proposes it. Each machine checks it before it takes a card: keys in its own dotenv
+file or environment, tools on its `PATH`, addresses with one request.
+
+A machine that lacks something leaves the card where it is and reports it as `lacking`. The card stays
+free for a machine that has it. When every machine reports the same card, install what is missing on
+one of them. A ticket without the line can be taken by any machine.
+
 ## A machine died
 
 If the machine can still be used, run `/super-board stop` there: it saves the work and gives the

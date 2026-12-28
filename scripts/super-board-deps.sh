@@ -44,7 +44,14 @@
 #   { "40": { "number": 40, "title": "…", "state": "OPEN",
 #             "blockers": [32,36], "openBlockers": [32],
 #             "parseable": true, "humanGated": false, "runnable": false, "why": "",
-#             "needsYou": false, "needsYouDone": false } }
+#             "needsYou": false, "needsYouDone": false,
+#             "startable": false, "needs": ["env `KEY` · tool `ffmpeg`"] } }
+#
+# `startable` — may this card start when it sits in Ready? As `runnable`, and also a
+# human-gated card: `blocked-by: -` says a person moves it, no robot does, so in Ready it
+# means that a person has. Not a 🙋 card: only the resume path moves that one.
+# `needs` — the `- **Needs:**` lines of the last `## Context` section, as written.
+# super-board-needs.py reads them and checks them on the machine that plans.
 #
 # `needsYou` — the newest Block comment carries the 🙋 reason tag, or the issue
 # has the `needs-you` label: a human-only command is waiting (block-template.md).
@@ -88,11 +95,11 @@ APPROVAL_REPO="$REPO"
 [ -z "$FROM" ] || APPROVAL_REPO=""
 echo "$ISSUES" | jq --arg only "$ONLY" '
   # ---- the parser ---------------------------------------------------------
-  # Everything after the LAST "## Blocked by" heading, stopping at the next
+  # Everything after the LAST "## <name>" heading, stopping at the next
   # "## " heading so a following section is never swallowed.
-  def section:
+  def section($name):
     ( . / "\n" ) as $lines
-    | [ $lines | to_entries[] | select(.value | test("^##[ \t]+Blocked by[ \t]*$")) | .key ] as $heads
+    | [ $lines | to_entries[] | select(.value | test("^##[ \t]+" + $name + "[ \t]*$")) | .key ] as $heads
     | if ($heads | length) == 0 then null
       else ( $heads | last ) as $at
         # Take the lines after the heading, then cut at the first line that is
@@ -104,6 +111,10 @@ echo "$ISSUES" | jq --arg only "$ONLY" '
         | ( [ $tail | to_entries[] | select(.value | test("^##[ \t]")) | .key ] | first ) as $end
         | if $end == null then $tail else $tail[:$end] end
       end;
+
+  # "- **Needs:** env `KEY`" -> "env `KEY`"
+  def needs: [ (section("Context") // [])[]
+               | capture("^[ \t]*-[ \t]*(\\*\\*needs:\\*\\*|\\*\\*needs\\*\\*:|needs:)[ \t]*(?<v>.*)$"; "i").v ];
 
   # Issue numbers on a bullet: "- #32 — The price feed" -> 32
   def refs: [ .[] | select(test("^[ \t]*-[ \t]*#[0-9]+"))
@@ -145,7 +156,7 @@ echo "$ISSUES" | jq --arg only "$ONLY" '
   | ( if $only == "" then null else ($only / "," | map(tonumber)) end ) as $filter
   | [ .[]
       | . as $i
-      | ($i.body | section) as $sec
+      | ($i.body | section("Blocked by")) as $sec
       | ($i | comment_line) as $cl
       | ( if $cl != null then
             ( $cl | capture("blocked-by:[ \t]*(?<v>.*)$"; "i").v | gsub("[ \t]"; "") ) as $v
@@ -175,14 +186,18 @@ echo "$ISSUES" | jq --arg only "$ONLY" '
               why: "`## Blocked by` section has no `- #N` bullets and no `- None.`" }
           end ) as $p
       | ( [ $p.blockers[] | select(. as $b | $open | index($b)) ] ) as $stillOpen
+      | ($p.parseable and ($p.human_gated | not) and (($stillOpen | length) == 0)) as $runnable
+      | ($i | needs_you) as $needsYou
       | { number: $i.number, title: $i.title, state: $i.state,
           blockers: $p.blockers, openBlockers: $stillOpen,
           parseable: $p.parseable,
           humanGated: $p.human_gated,
-          runnable: ($p.parseable and ($p.human_gated | not) and (($stillOpen | length) == 0)),
+          runnable: $runnable,
+          startable: ($runnable or ($p.human_gated and ($needsYou | not))),
           why: $p.why,
-          needsYou: ($i | needs_you),
-          needsYouDone: false }
+          needsYou: $needsYou,
+          needsYouDone: false,
+          needs: ($i.body | needs) }
     ]
   | ( if $filter == null then . else map(select(.number as $n | $filter | index($n))) end )
   | INDEX(.number | tostring)' | python3 "$(dirname "${BASH_SOURCE[0]}")/super-board-approval.py" --deps ${CONFIG[@]+"${CONFIG[@]}"} --repo "$APPROVAL_REPO"

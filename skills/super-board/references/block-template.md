@@ -40,7 +40,7 @@ To unblock:  <concrete action the human can take, in their own checklist form>
              [ ] <step 1>
              [ ] <step 2>
 Owner:       <who acts next — "Eric", "repo admin", "design" — never "someone">
-Move back:   drag this card to Ready after the steps above are done
+Move back:   drag this card to Ready (or the column it came from) after the steps above are done
 blocked-by:  <comma-separated issue numbers, or "-" if nothing on this board clears it>
 ```
 

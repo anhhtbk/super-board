@@ -7,9 +7,8 @@
 active-pipeline issue must have testable acceptance criteria.
 
 All clarifications are saved on the issue via
-`.claude/bin/super-board-forge.py issue edit` / `issue comment` — **no local file writes** during the per-issue loop.
-The only local artifact this verb produces is
-`docs/super-board/pre-flight.md` in Phase 6.
+`.claude/bin/super-board-forge.py issue edit` / `issue comment` — **no local file writes**. What a
+ticket needs is saved on the ticket too, so every machine of the board can read it.
 
 ---
 
@@ -59,7 +58,7 @@ PHASE 4 — Deep-dive flagged issues (skill-routed, PM voice, one at a time)
 
 PHASE 5 — Per-issue summary
 
-PHASE 6 — Pre-flight readiness (credentials, tools, env)
+PHASE 6 — What each ticket needs (keys, tools, addresses)
 
 PHASE 7 — Final summary + session-reset nudge
 ```
@@ -215,29 +214,27 @@ Per-issue interaction example:
 
 ---
 
-## Phase 6 — pre-flight format
+## Phase 6 — what each ticket needs
 
-Sub-agent scans all linted issues + PROJECT.md to extract operational requirements:
+A sub-agent scans all linted issues + PROJECT.md for what the work needs beyond the repo and the
+board's own tools. Propose one `Needs:` line per ticket that needs something:
 
 ```
-🔑 Credentials the loop will need:
-   [ ] OPENAI_API_KEY (issues #14, #19)
-   [ ] Test user login: testuser@example.com (issue #23)
-   [ ] Stripe test secret key (issue #31)
-
-🛠  Tools the loop will need:
-   [✓] Forge login works: `super-board-forge.py auth status` (verified)
-   [ ] Playwright Chromium → run: `npx playwright install chromium`
-   [✓] Node 20+ (verified)
-
-🌐 Environment:
-   [✓] Target URL reachable: https://chatbot.ai-sdk.dev (200 OK)
-   [ ] .env.local has OPENAI_API_KEY set
+🔑 What your tickets need (names only, saved on each ticket):
+   #14  env `OPENAI_API_KEY`
+   #23  env `TEST_USER_EMAIL` · env `TEST_USER_PASSWORD` · url https://staging.acme.dev
+   #31  env `STRIPE_TEST_KEY` · tool `ffmpeg`
+[a] approve all   [e] edit one   [s] leave as-is
 ```
 
-Saved to `docs/super-board/pre-flight.md`. Each `[ ]` is a halt gate for `super-board run` — the loop refuses to start until all items are `[✓]`.
+On approve, write the line into that ticket's `## Context` with `issue edit` (format:
+[writing-standard.md § 3](writing-standard.md)). A value, a password or a login goes into the
+machine's own dotenv file, NEVER on the ticket.
 
-> Each `[ ]` is a halt gate for `super-board run` — the loop refuses to start until all items are `[✓]`.
+Then show what this machine lacks: run
+`bash .claude/bin/super-board-wave-plan.sh --config <config>` and print its `lacking` list. It covers
+the cards that could start now. This is information, not a gate. `super-board run` checks again on
+each machine before every wave, and only the cards that machine cannot do are left out.
 
 ---
 
@@ -262,7 +259,7 @@ Saved to `docs/super-board/pre-flight.md`. Each `[ ]` is a halt gate for `super-
 - **Resumable** — Ctrl-C anywhere is safe; re-run lint to continue.
 - **Labels** — a card with no `qa` / `bug` / `feature` label gets one proposed with its AC fix (`qa` only when the ACs test what already exists and change nothing; it routes the card past Building). Applied on approve, like the AC edits.
 - **Walks active-pipeline columns only** — Ready + Building + QA + Review. Skips Backlog/Done/Blocked.
-- **No local file writes** during Phase 4 — all state lives on GitHub issues. Session-reset is safe.
+- **No local file writes** — all state lives on GitHub issues. Session-reset is safe.
 
 ---
 
@@ -270,7 +267,7 @@ Saved to `docs/super-board/pre-flight.md`. Each `[ ]` is a halt gate for `super-
 
 Before declaring lint complete, the worker MUST verify all three:
 
-- [ ] `docs/super-board/pre-flight.md` exists and lists every credential / tool / env signal encountered while scanning issues + PROJECT.md.
+- [ ] Every key, tool and address the scan of issues + PROJECT.md found is in the `Needs:` line of the tickets that use it, or the user said no to it.
 - [ ] Every issue in active-pipeline columns (Ready, Building, QA, Review) either:
   - has a populated `## Acceptance Criteria` section that passes all 19 criteria (conditional #19 only when triggered), OR
   - was dropped on purpose (closed as not planned, Done, `🤷 dropped` comment), OR

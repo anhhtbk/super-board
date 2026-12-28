@@ -10,6 +10,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'fixtures'))
+from fake_glab import note  # noqa: E402
 from wave_case import FORGE, FREE, PREFIX, ROOT, WAVE, Barrier, Machine, Session, WaveCase, change, issue, new_id  # noqa: E402
 
 
@@ -171,6 +172,23 @@ class Plan(WaveCase):
         plan = self.planned(self.a)
         self.assertEqual({name: [card['number'] for card in plan[name]] for name in ('cards', 'sweep', 'stranded')}, {'cards': [102, 103, 104], 'sweep': [105], 'stranded': [107]})
         self.assertEqual([(card['number'], card['status'], card['stale']) for card in plan['locked']], [(101, 'Ready', False), (106, 'Blocked', False), (108, 'Building', False)])
+
+    def test_a_card_another_machine_can_do_is_left_free(self):
+        """This machine reports what it lacks and touches nothing; the one with the key takes the card."""
+        self.has(issue(101, 'Card 101', labels=['status::ready'], description='## Context\n- **Needs:** env `SB_TEST_KEY`\n\n' + FREE))
+        plan = self.planned(self.a)
+        self.assertEqual((plan['cards'], [(card['number'], card['missing']) for card in plan['lacking']]), ([], [(101, ['env SB_TEST_KEY: missing'])]))
+        self.assertEqual((self.issue(101)['labels'], self.issue(101)['assignees'], list(self.locked())), (['status::ready'], [], []))
+        b = self.second()
+        (b.root / '.env').write_text('SB_TEST_KEY=x\n', encoding='utf-8')
+        plan = self.planned(b)
+        self.assertEqual(([card['number'] for card in plan['cards']], plan['lacking']), ([101], []))
+
+    def test_a_card_a_person_put_back_in_ready_can_be_taken(self):
+        self.has(issue(101, 'Card 101', labels=['status::ready'], description=FREE, notes=[note(1, '🔐\nblocked-by: -')]))
+        [card] = self.planned(self.a)['cards']
+        wave = self.claimed(self.a, (card['number'], 'Ready'))
+        self.assertEqual([card['number'] for card in wave['cards']], [101])
 
     def test_no_plan_without_the_lock_list(self):
         self.faults({'on': 'ls-remote', 'say': {'rc': 128, 'err': 'fatal: unable to access: The requested URL returned error: 403\n'}})

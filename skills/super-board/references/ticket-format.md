@@ -13,6 +13,7 @@ it into the target's `docs/agents/issue-tracker.md` under `## Ticket format` (th
   - a. <step>
   - b. <step>
 - **Who:** <who sees it>
+- **Needs:** env `<KEY>` · tool `<command>` · url <https://…>          ← leave out when it needs nothing
 
 ![<page> · desktop](<raw url of a committed .png>)
 
@@ -34,6 +35,7 @@ it into the target's `docs/agents/issue-tracker.md` under `## Ticket format` (th
 |---|---|
 | Title | `<emoji> [<kind>] <scope>: <what>` · ≤ 70 chars · no ticket number · e.g. `🐛 [bug] receipts: spinner never stops over 10 MB` |
 | Context | lettered steps under Where, ONE per line · NEVER arrows · screenshot embedded for UI, NEVER linked |
+| Needs | names of keys, commands on PATH and addresses, separated by ` · ` · each machine checks them before it takes the card · NEVER a value, a login or a URL with a query |
 | Bugs | add `## Evidence`: the folded 12-row table (writing-standard.md § 3) · a missing row says `n/a — why` |
 | Acceptance Criteria | 2–5 `- [ ]` lines · each checkable · NEVER "works well", "is fast" |
 | Risk | 🟢 Low · 🟡 Medium · 🔴 High + one line |

@@ -28,7 +28,7 @@ class LivePlan(ForgeCase):
         return {name: [card['number'] for card in cards] for name, cards in json.loads(result.stdout).items()}
 
     def assertOnlyUnassigned(self, plan):
-        self.assertEqual(plan, {'cards': [5, 3], 'stranded': [8], 'sweep': [11], 'resume': [], 'refreshApproval': [], 'flag': []})
+        self.assertEqual(plan, {'cards': [5, 3], 'stranded': [8], 'sweep': [11], 'resume': [], 'refreshApproval': [], 'flag': [], 'lacking': []})
 
     def test_gitlab(self):
         self.gitlab(world(issues=[issue(number, f'Card {number}', description=BODY, labels=[f'status::{column.lower()}'],

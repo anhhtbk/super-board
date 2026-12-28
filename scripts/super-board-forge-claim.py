@@ -470,6 +470,6 @@ class Owner:
             found = None
         if not found:
             raise self.forge.ForgeError(self.forge.REFUSED, f'what #{number} waits for could not be read: {done.stderr.strip()[-300:]}')
-        if found['runnable']:
+        if found['startable']:
             return ''
         return 'a person has to act first' if found['humanGated'] else found['why'] or ', '.join(f'#{blocker} is open' for blocker in found['openBlockers'])

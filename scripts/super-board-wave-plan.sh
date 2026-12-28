@@ -48,6 +48,12 @@
 # reported in `stranded`; the orchestrator checks its branch and worktree and
 # moves it back to Ready, keeping the branch.
 #
+# WHAT THIS MACHINE LACKS. A ticket may name the keys, tools and addresses its work
+# needs (`Needs:` in its Context). super-board-needs.py checks them here, on the
+# machine that is about to take the card, and a card this machine cannot do is left out
+# of `cards` and reported in `lacking`. That happens before the cut to max_workers, so
+# it costs no slot. A `Needs:` line nobody can read is reported in `flag`.
+#
 # LABEL ROUTING (v3.0.0). One board shape for every project; a card's label picks
 # its lane. Three labels: `qa`, `bug`, `feature`. A Ready card labelled `qa` skips
 # the Builder and goes straight to the Tester (lane "qa"); every other Ready card,
@@ -70,7 +76,8 @@
 #     "resume": [ {"number":51,"title":"…"} ],
 #     "refreshApproval": [ {"number":52,"title":"…","why":"PR head changed after review"} ],
 #     "flag":  [ {"number":82,"title":"…","why":"…"} ],
-#     "stranded": [ {"number":44,"title":"…"} ] }
+#     "stranded": [ {"number":44,"title":"…"} ],
+#     "lacking": [ {"number":46,"title":"…","status":"Ready","missing":["env OPENAI_API_KEY: missing"]} ] }
 #
 # SHARED BOARD (distributed.enabled). The locks of all machines are read once. A
 # locked card is in none of the lists above, whatever its assignee says, and is
@@ -145,7 +152,7 @@ fi
 # auto-merges into one base branch race. That guard now lives where the race
 # actually is — the merge step takes a lock inside the wave workflow and the
 # freshness gate re-verifies under it — so reviews may run in parallel here.
-echo "$ITEMS" | jq --argjson cols "$COLUMNS" --argjson cap "$MAX_WORKERS" --argjson deps "$DEPS" --argjson locks "$LOCKS" '
+echo "$ITEMS" | jq --argjson cols "$COLUMNS" --argjson deps "$DEPS" --argjson locks "$LOCKS" '
   def dep($n): $deps[($n | tostring)];
   # gh project item-list puts label names on the item (`labels`); some shapes put
   # them on the content, as strings or {name}. Lower-cased, names only.
@@ -158,6 +165,8 @@ echo "$ITEMS" | jq --argjson cols "$COLUMNS" --argjson cap "$MAX_WORKERS" --argj
     else "build" end;
   # Unknown to the graph (closed, or beyond the fetch limit) is not "free".
   def free($n): (dep($n) | if . == null then false else .runnable end);
+  # In Ready also a card that waited for a person: only a person puts it there.
+  def startable($n): free($n) or (dep($n).startable // false);
   def lock_of($n): first(($locks // [])[] | select(.name == "issue-\($n)")) // null;
 
   [ .items[]
@@ -174,11 +183,10 @@ echo "$ITEMS" | jq --argjson cols "$COLUMNS" --argjson cap "$MAX_WORKERS" --argj
   | [ $cols[] as $c | $all[] | select(.status == $c and $c != "Ready") ] as $flight
 
   # Ready: only the ones the graph says are actually free.
-  | [ $all[] | select(.status == "Ready") | select(free(.number)) ] as $ready
+  | [ $all[] | select(.status == "Ready") | select(startable(.number)) ] as $ready
 
   # Downstream-first, so work already begun finishes before new work starts.
-  | ($flight + $ready) as $picked
-  | { cards: (if $cap > 0 then ($picked | .[:$cap]) else $picked end),
+  | { cards: ($flight + $ready),
 
       # Blocked cards whose blockers have all closed. The orchestrator moves
       # these to Ready before launching, so they join this very wave.
@@ -213,4 +221,6 @@ echo "$ITEMS" | jq --argjson cols "$COLUMNS" --argjson cap "$MAX_WORKERS" --argj
   + if $locks == null then {} else
       # Somebody holds these, alive or not. Nobody else moves, claims or cleans them.
       { locked: [ .items[] | select(.content.type == "Issue") | lock_of(.content.number) as $lock | select($lock != null)
-                  | { number: .content.number, title: .content.title, status, state: $lock.state, stale: $lock.stale } ] } end'
+                  | { number: .content.number, title: .content.title, status, state: $lock.state, stale: $lock.stale } ] } end' \
+  | python3 "$HERE/super-board-needs.py" --deps <(printf '%s' "$DEPS") \
+  | jq --argjson cap "$MAX_WORKERS" 'if $cap > 0 then .cards |= .[:$cap] else . end'

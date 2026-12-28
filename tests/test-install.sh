@@ -168,7 +168,7 @@ rm -rf "$T"
 #     whose script was never installed fails only when a user reaches for it.
 T=$(mktemp -d)
 "$INSTALL" "$T" >/dev/null 2>&1
-for s in super-board-run.sh super-board-stop.sh super-board-wave-plan.sh \
+for s in super-board-run.sh super-board-stop.sh super-board-wave-plan.sh super-board-needs.py \
          super-board-lane.sh super-board-codex-lane.sh super-board-codex-wave.sh super-board-card.sh super-board-throttle.sh super-board-host.sh \
          super-board-deps.sh super-board-preflight.sh super-board-merge-gate.sh super-board-usage.sh super-board-pr-body.sh \
          super-review-file-refactor.sh super-qa-file-bug.sh; do

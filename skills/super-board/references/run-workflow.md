@@ -201,15 +201,16 @@ Repeat until a done condition or halt gate fires:
    classification. Existing docs/ux/tests/refactor rows keep their chain; check
    any proposed new label chain before writing that label.
 
-   The planner returns `cards`, `sweep`, `resume`, `refreshApproval`, `flag` and `stranded`. **Act on
-   `sweep`, `resume`, `refreshApproval`, `flag` and `stranded` BEFORE launching** (run.md → "The wave-start
+   The planner returns `cards`, `sweep`, `resume`, `refreshApproval`, `flag`, `stranded` and `lacking`. **Act on
+   all but `cards` BEFORE launching** (run.md → "The wave-start
    sweep"): move every swept card to `Ready` with a comment naming what cleared
    it, move every `resume` card (verified human approval of the current pinned
    request) to `Review`; `needs-you:done` is display-only. Move `refreshApproval`
    cards to `Review` solely to review the changed head and post a fresh human request;
    clear their stale `needs-you:done` display labels. They have no approval to merge.
-   Comment on flagged cards asking for their
-   `## Blocked by` line to be fixed, and return every stranded Building card to
+   Move every `lacking` card, one this machine has no key, tool or address for, to `Blocked` with the
+   Block template (🔐, its `missing` items). Comment on flagged cards asking for the line that `why`
+   names to be fixed, and return every stranded Building card to
    `Ready` (below). Swept, resumed, approval-refresh and stranded cards are NOT in this pass's
    `cards`; they join the next wave.
 
@@ -238,7 +239,7 @@ Repeat until a done condition or halt gate fires:
    absent = no cap). `max_workers` is the GitHub-limit valve: step 5 lowers it
    after a wave that hit the hourly limit. If `cards` is empty and
    Building/QA/Review counts are 0 → done. If empty but cards sit in Blocked
-   only → report and stop. This is unfinished work, not a completed-run calibration trigger.
+   or `lacking` only → report and stop. This is unfinished work, not a completed-run calibration trigger.
 3. **Claim** — for each card, `.claude/bin/super-board-forge.py issue claim <n>`. It assigns
    `bot_identity`, reads the assignees back, and wins only when the bot is alone:
    adding an assignee does NOT fail when someone else already claimed, so the add
@@ -329,6 +330,7 @@ beats it. Everything above holds, except for the steps below. Set up:
 | Precondition 6, crash sweep | **Skip it.** An assignee may be another machine's bot. NEVER run `issue claim` or `issue release`, and never take a bot off a card because no process of it runs here |
 | 2 · Plan | The planner also prints `locked`: cards other machines hold. Report them; touch none |
 | 2 · Sweep, resume, refreshApproval, flag, stranded | Same writes, with the board's config and `--from <the column the plan shows>`: `card move <N> Ready --from Building` for a stranded card, `--from Blocked` for a swept or resumed one. Each takes that card's lock for the moment of the write and looks whether it is still there; a move without `--from` exits 66. Move first, then comment and label with `--from <the new column>`. Exit 11 → another machine has the card (`BUSY`) or it went on (`CHANGED`): skip it and report it, NEVER retry with another `--from`. `stranded` holds only cards nobody has locked |
+| 2 · Lacking | Report only: `#N` and its `missing` items. Another machine may have them, so NEVER move, comment on or label the card. A card that every machine reports waits for a person to install what is missing |
 | 3 · Claim | `take`, below |
 | 4 · Launch | `cards` = the cards of `take`, with `config`, `claim_id` and `resume` untouched, plus the hydrated bodies |
 | 5 · Reconcile, release | `finish`, below. A card whose change a person merged: `card move <N> Done --from <column>`, which closes the issue too |
@@ -347,7 +349,7 @@ plan's order until this machine's `max_workers` slots are full.
   `--accept <N>=<sha>`. For a `refreshApproval` card you moved to Review, give the changed head the
   same way: the Reviewer looks at it.
 - `unknown` → nobody could verify the claim. It keeps its lock; report the reason.
-- No cards, and this run holds none → report what was skipped and end the run. Do not plan again in a loop.
+- No cards, and this run holds none → report what was skipped and what is `lacking`, and end the run. Do not plan again in a loop.
 - Exit 66 or 69 → nothing may be dispatched; what was claimed is given back. Show `reason` and stop.
 - Exit 79 → the run halted, as above.
 

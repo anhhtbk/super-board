@@ -132,6 +132,7 @@ def test_ticket_template_has_required_sections_in_order():
         assert h == TICKET_SECTIONS, f"{name}: sections {h} != {TICKET_SECTIONS}"
         assert re.search(r"^- \[ \] ", text, flags=re.M), f"{name}: Acceptance Criteria must be a checklist"
         assert re.search(r"^- \*\*Where:\*\*.*\n(  - [a-z]\. .+\n)+", text, flags=re.M), f"{name}: Context needs lettered steps under Where"
+        assert re.search(r"^- \*\*Needs:\*\* env `", text.split("## Context", 1)[1].split("\n## ", 1)[0], flags=re.M), f"{name}: Context shows the Needs line deps.sh reads"
 
 
 def test_bug_filer_matches_the_standard():
