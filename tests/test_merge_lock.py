@@ -221,6 +221,37 @@ class Unknown(SharedGate):
         self.a.data('claim', 'release', config=claimed)
         self.assertEqual(self.held(), [])
 
+    def test_the_command_itself_keeps_the_target_of_a_merge_nobody_knows_the_end_of(self):
+        claimed = self.claim()
+        self.assertExit(0, self.lock_target(claimed))
+        self.fault({'match': 'merge_requests/5/merge ', 'writes': True, 'down': True})
+        merge = lambda: self.a.forge('change', 'merge', 5, '--sha', self.shas[101], config=claimed)
+        self.assertExit(79, merge())
+        self.a.halt.unlink()
+        self.fault()
+        for verb in (('claim', 'merge-end'), ('claim', 'release')):
+            with self.subTest(verb):
+                result = self.a.forge(*verb, config=claimed)
+                self.assertExit(79, result, '!5 may have been merged')
+                self.assertEqual((json.loads(result.stdout)['state'], self.held()), ('UNKNOWN', ['issue', 'merge']))
+        self.update(5, 'changes', state='merged')
+        self.assertExit(0, merge(), 'already merged')
+        self.a.data('claim', 'merge-end', config=claimed)
+        self.assertEqual(self.held(), ['issue'])
+
+    def test_a_merge_with_a_known_end_gives_the_target_back(self):
+        for name, fault, code in (('refused', {'status': 405}, 69), ('lost, but it landed', {'after': True, 'down': True}, 0), ('merged', None, 0)):
+            with self.subTest(name):
+                self.board_has()
+                claimed = self.claim()
+                self.assertExit(0, self.lock_target(claimed))
+                self.fault(*([{'match': 'merge_requests/5/merge ', 'writes': True, **fault}] if fault else []))
+                self.assertExit(code, self.a.forge('change', 'merge', 5, '--sha', self.shas[101], config=claimed))
+                self.fault()
+                self.assertEqual(self.a.data('claim', 'merge-end', config=claimed), {'state': 'RELEASED'})
+                self.assertEqual(self.held(), ['issue'])
+                self.a.data('claim', 'release', config=claimed)
+
     def test_a_lost_answer_of_a_merge_that_landed(self):
         self.fault({'match': 'merge_requests/5/merge ', 'writes': True, 'after': True, 'down': True})
         claimed = self.claim()

@@ -484,6 +484,10 @@ class Locks:
         saved.update(changes)
         keep(handle, saved)
 
+    def note(self, handle, **facts):
+        """Write something down in a journal, for a caller that has the mutex: inside owned, for one."""
+        self.save(handle, self.open(handle)[1], **facts)
+
     def forget(self, handle):
         for path in (Path(handle), self.sign_of_life(handle)):
             path.unlink(missing_ok=True)

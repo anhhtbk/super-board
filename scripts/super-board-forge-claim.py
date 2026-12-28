@@ -273,6 +273,8 @@ class Owner:
         claim = self.mine()
         held = self.merge_lock(claim)
         if held:
+            if held[1].get('merging'):
+                self.merge_settled(claim)
             self.locks.release(held[0])
             self.locks.set_stage(claim['handle'], 'review')
         return {'state': 'RELEASED' if held else 'ABSENT'}
@@ -302,12 +304,27 @@ class Owner:
             pass
         self.aims(args.number, taken['target'], args.sha)
         with self.using(claim['handle'], held[0]):
+            one_write = self.board.sending
+
+            @contextmanager
+            def journaled():
+                with one_write():
+                    self.locks.note(held[0], merging=True)  # before it is sent: whatever ends this process, the target stays locked
+                    yield
+            self.board.sending = journaled
             try:
                 yield
             except self.forge.ForgeError as problem:
                 if not self.sent:  # the gate may give the merge lock back then
                     problem.data = {**(problem.data or {}), 'sent': False}
+                elif problem.code != self.forge.HALTED or (problem.data or {}).get('state'):  # refused, by GitLab or by a lock
+                    self.merge_known(held[0])
                 raise
+            self.merge_known(held[0])
+
+    def merge_known(self, handle):
+        with self.locks.mutex(self.locks.open(handle)[0]):
+            self.locks.note(handle, merging=False)
 
     # ── what the next machine needs ─────────────────────────────────────
     def claim_checkpoint(self, args):

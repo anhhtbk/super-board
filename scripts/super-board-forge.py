@@ -83,8 +83,8 @@ Verbs
   claim stage <stage>         which lane works now: build, qa, review or merge. --config is the claim's, as for the next one
   claim merge <n> --head <s>  lock the target branch of this change, for the merge gate only. --owner <pid>: the gate, which
                               has to live as long as the lock. 11 with {"state":"BUSY"} when another merge into it runs
-  claim merge-end             that merge is settled: give the lock of the target back. Not when nobody knows whether it
-                              was merged. Safe to repeat
+  claim merge-end             that merge is settled: give the lock of the target back. 79 and it is kept while nobody
+                              knows whether the change was merged. Safe to repeat
   claim yield                 hand the card over: checkpoint as above, move it to --column <c>, take the bot off, look that all
                               of it is so, then give the lock back. 79 and the lock is kept when something is in doubt
   claim release               take the bot off the issue and give its lock back; safe to repeat
