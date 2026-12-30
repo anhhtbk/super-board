@@ -32,7 +32,7 @@ column is the skill to invoke.
 | Break a spec into tracer-bullet tickets | `mattpocock-skills:to-tickets` |
 | Design a module interface / find deepening opportunities | `mattpocock-skills:codebase-design` |
 | Pin domain terminology or record an ADR | `mattpocock-skills:domain-modeling` |
-| Resolve an in-progress merge/rebase conflict | `mattpocock-skills:resolving-merge-conflicts` |
+| Resolve an in-progress merge/rebase conflict | No skill: [Merge conflicts](#merge-conflicts) below |
 | Prove a claim before calling work done | `verification-before-completion` |
 | Decide *which kind* of test a change needs | `testing-strategy` |
 | Write a unit or integration test (TS/JS) | `vitest` |
@@ -118,7 +118,6 @@ implement against the spec before you reach for design vocabulary.
   ladder, never by label. A `ux` ticket whose defect reproduces in a pure
   function gets a unit test.
 - `testing-strategy` — when the issue leaves coverage scope open.
-- `mattpocock-skills:resolving-merge-conflicts` — on an in-progress conflict.
 - `mattpocock-skills:domain-modeling` — when the change names a concept the
   domain glossary does not have.
 
@@ -146,6 +145,20 @@ fails, apply this fallback and carry on:
 
 Ponytail picks *how little* to write. It never overrides an acceptance
 criterion, the `tdd` red test, or the decision ladder below.
+
+## Merge conflicts
+
+No skill to load. Upstream removed `resolving-merge-conflicts`; these steps replace it.
+
+1. Read both sides' intent first: the commits, PRs and tickets behind each hunk.
+2. Resolve hunk by hunk and keep both sides' intent. Add no behaviour neither side had.
+3. NEVER use `-X ours`, `-X theirs` or `git checkout --ours/--theirs` on a whole file, or
+   delete a side to make the conflict go away.
+4. Run the repo's typecheck, lint and tests, files git merged cleanly included. Checks fail:
+   fix the merge, not the checks.
+5. Done means those checks are green, not that the conflict markers are gone.
+6. The two sides disagree about behaviour, or it needs a product decision: stop at the
+   human gate and block the card. Do not pick a side.
 
 ## The decision ladder
 

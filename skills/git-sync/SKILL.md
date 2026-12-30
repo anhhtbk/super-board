@@ -62,15 +62,14 @@ Runs only when a commit group touches `supabase/` (migrations, schema, functions
 
 1. Run `git pull --no-rebase`. Merge, never rebase.
 2. No conflict: go to Push.
-3. Conflict: use the `resolving-merge-conflicts` skill when it is installed.
-4. Without it, resolve hunk by hunk and keep both sides' intent.
-5. NEVER use `-X ours`, `-X theirs`, `git checkout --ours/--theirs` on a whole file, or delete
+3. Conflict: resolve hunk by hunk and keep both sides' intent.
+4. NEVER use `-X ours`, `-X theirs`, `git checkout --ours/--theirs` on a whole file, or delete
    a side to make the conflict go away.
-6. A hunk whose intent is unclear: stop and ask the user, showing both sides.
-7. Run the host's fast checks before concluding the merge: typecheck, lint and tests as the
+5. A hunk whose intent is unclear: stop and ask the user, showing both sides.
+6. Run the host's fast checks before concluding the merge: typecheck, lint and tests as the
    host's `AGENTS.md`, `CLAUDE.md` or `package.json` documents them.
-8. Checks fail: fix the merge, not the checks. Still failing: stop and report.
-9. Conclude with `git commit --no-edit`.
+7. Checks fail: fix the merge, not the checks. Still failing: stop and report.
+8. Conclude with `git commit --no-edit`.
 
 ## 5 · Push
 
